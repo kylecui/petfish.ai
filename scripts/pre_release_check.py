@@ -8,6 +8,8 @@ MUST pass before `gh release create`. Checks:
 4. Market index refs point to the latest tag
 5. agents-rules copies in sync (repo root vs pack dirs)
 6. Pack content drift requires pack-manifest version bump
+7. Plugin hook outputs are mutated, never rebound
+8. Topic plugin copies are byte-identical; manifest plugins channel is exact
 
 Usage: uv run python scripts/pre_release_check.py [--tag vX.Y.Z]
 Exit: 0 = all checks pass, 1 = BLOCKED (fix before release)
@@ -289,6 +291,102 @@ def check_plugin_contracts():
         print(f"  PASS: {len(plugin_files)} plugin file(s), no output rebinding")
 
 
+TOPIC_PLUGIN_FILES = ("system-prompt-context-inject.ts", "topic-context-filter.ts")
+TOPIC_PLUGIN_COPIES = (
+    ".opencode/plugin/{name}",
+    "lib/plugin/{name}",
+    "packs/core/fish-trail/.opencode/plugin/{name}",
+)
+TOPIC_MANIFEST = "packs/core/fish-trail/pack-manifest.json"
+SHELVED_PLUGIN = "fish-trail-compaction"
+
+
+def check_topic_plugin_parity(repo_root: Path | None = None) -> bool:
+    """8. Topic plugin parity & manifest channel (topic-mgmt-return C6).
+
+    The two topic plugins live in three copies that are synced by hand
+    (v3.4.10 fixed a drift where only the pack copies carried the cache-first
+    rewrite), so all three must be byte-identical. The fish-trail manifest
+    `plugins` channel must list exactly those two plugins, each with an
+    explicit boolean `options.enabled` (the default flip is a later phase),
+    and the shelved fish-trail-compaction must stay out of the channel.
+    Returns True on pass; failures are appended like checks 1-7.
+    """
+    root = REPO_ROOT if repo_root is None else Path(repo_root)
+    print("[8/8] Checking topic plugin parity & manifest channel...")
+    import hashlib
+
+    problems = []
+    for name in TOPIC_PLUGIN_FILES:
+        digests = {}
+        for rel in TOPIC_PLUGIN_COPIES:
+            path = root / rel.format(name=name)
+            if not path.is_file():
+                problems.append(f"{name}: missing copy {rel.format(name=name)}")
+                continue
+            digests[rel.format(name=name)] = hashlib.md5(path.read_bytes()).hexdigest()
+        if len(set(digests.values())) > 1:
+            detail = ", ".join(f"{rel}={d[:8]}" for rel, d in digests.items())
+            problems.append(f"{name}: copies drifted (md5) — {detail}")
+
+    manifest = None
+    manifest_path = root / TOPIC_MANIFEST
+    if manifest_path.is_file():
+        try:
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            problems.append(f"{TOPIC_MANIFEST}: unreadable ({exc})")
+    else:
+        problems.append(f"{TOPIC_MANIFEST}: missing")
+
+    channel = manifest.get("plugins") if isinstance(manifest, dict) else None
+    if not isinstance(channel, list):
+        problems.append(f"{TOPIC_MANIFEST}: 'plugins' channel missing or not a list")
+    else:
+        if len(channel) != len(TOPIC_PLUGIN_FILES):
+            problems.append(f"'plugins' channel has {len(channel)} entry(ies), expected exactly {len(TOPIC_PLUGIN_FILES)}")
+        targeted = {}
+        for index, entry in enumerate(channel, 1):
+            if isinstance(entry, str):
+                refs, options = [entry], None
+            elif isinstance(entry, dict):
+                refs = [entry.get(k) for k in ("source", "path", "src", "target")]
+                options = entry.get("options")
+            else:
+                problems.append(f"'plugins' entry #{index} must be str or dict: {entry!r}")
+                continue
+            if SHELVED_PLUGIN in json.dumps(entry):
+                problems.append(f"'plugins' entry #{index} references shelved {SHELVED_PLUGIN} — remove it (permanently shelved)")
+                continue
+            names = {str(r).replace("\\", "/").rsplit("/", 1)[-1] for r in refs if isinstance(r, str)}
+            names &= set(TOPIC_PLUGIN_FILES)
+            if len(names) != 1:
+                problems.append(f"'plugins' entry #{index} does not target exactly one topic plugin: {entry!r}")
+                continue
+            name = names.pop()
+            if name in targeted:
+                problems.append(f"'plugins' channel has duplicate entries for {name}")
+            targeted[name] = (index, options)
+        for name in TOPIC_PLUGIN_FILES:
+            if name not in targeted:
+                problems.append(f"'plugins' channel has no entry for {name}")
+                continue
+            index, options = targeted[name]
+            if not isinstance(options, dict) or "enabled" not in options or not isinstance(options["enabled"], bool):
+                problems.append(f"'plugins' entry #{index} ({name}) lacks an explicit boolean 'options.enabled'")
+
+    if problems:
+        for p in problems:
+            failures.append(f"Topic plugin parity: {p}")
+        print(f"  FAIL: {len(problems)} issue(s):")
+        for p in problems:
+            print(f"    └─ {p}")
+        print("  Fix: sync all 3 copies of each topic plugin (repo .opencode/plugin, lib/plugin, packs/core/fish-trail) and keep the fish-trail 'plugins' channel to exactly the 2 topic plugins, each with explicit boolean options.enabled")
+        return False
+    print(f"  PASS: {len(TOPIC_PLUGIN_FILES)} topic plugin(s) x {len(TOPIC_PLUGIN_COPIES)} copies identical; 'plugins' channel = {len(TOPIC_PLUGIN_FILES)} entries with explicit enabled; no shelved compaction")
+    return True
+
+
 def main():
     print("=" * 60)
     print("PRE-RELEASE VERIFICATION GATE")
@@ -310,6 +408,8 @@ def main():
     check_pack_version_drift()
     print()
     check_plugin_contracts()
+    print()
+    check_topic_plugin_parity()
 
     print()
     print("=" * 60)
