@@ -13,7 +13,7 @@
  *   - Any failure: return unmodified (never throw)
  *
  * Config via opencode.json plugin tuple:
- *   "plugin": [[ ".opencode/plugin/topic-context-filter.ts", { "enabled": true, "safetyWindow": 3, "minMessages": 10 } ]]
+ *   "plugin": [[ ".opencode/plugin/topic-context-filter.ts", { "enabled": true, "mode": "shadow", "safetyWindow": 3, "minMessages": 10 } ]]
  *
  * Enable gate (three-state — "key absent = legacy behavior"):
  *   enabled: false  → OFF (inert plugin, no hook registered)
@@ -23,6 +23,15 @@
  *                    than silently disabling an upgraded install. The pack
  *                    manifest channel always writes an explicit value, so fresh
  *                    installs stay opt-in.
+ *
+ * mode (key absent = "enforce", what an opted-in install had before this key existed):
+ *   "enforce"  filter as before: archive off-topic messages, then remove them.
+ *   "shadow"   run the full scoring pipeline, log every message that WOULD be
+ *              removed (filter-debug.log, "mode":"shadow"), never touch the
+ *              message stream — byte-identical to a disabled plugin.
+ *   "off"      inert, same as enabled:false.
+ *   A value none of the above resolves to "shadow": a config we cannot honor
+ *   must not mutate messages.
  */
 
 import type { Plugin } from "@opencode-ai/plugin"
@@ -41,11 +50,21 @@ interface TopicData {
   summary?: string
 }
 
+/**
+ * What a live filter does with the messages it scores as off-topic.
+ *   "enforce" — archive them, then remove them (legacy behavior, the default)
+ *   "shadow"  — score exactly as enforce would and log what it would remove,
+ *               but never touch the message stream
+ *   "off"     — inert, identical to enabled:false
+ */
+type FilterMode = "shadow" | "enforce" | "off"
+
 interface PluginOptions {
   enabled?: boolean
   safetyWindow?: number
   minMessages?: number
   debug?: boolean  // When true, also log to console.error
+  mode?: FilterMode
 }
 
 interface MessagePart {
@@ -172,6 +191,11 @@ const PLUGIN_FILENAME = "topic-context-filter"
  * absent key keeps that intent instead of silently disabling an upgraded
  * install. The pack manifest channel always writes an explicit value, so
  * fresh installs stay opt-in.
+ *
+ * `mode` follows the same rule: absent → "enforce" (what an opted-in install
+ * had before this key existed), an explicit "shadow" | "enforce" | "off" wins,
+ * and any other value → "shadow" (an unrecognized config must not mutate
+ * messages).
  */
 async function resolvePluginOptions(
   directory: string,
@@ -182,6 +206,7 @@ async function resolvePluginOptions(
     safetyWindow: 3,
     minMessages: 10,
     debug: false,
+    mode: "enforce",
   }
 
   // Layer 1: explicit options (unit tests / future OpenCode support)
@@ -221,6 +246,15 @@ async function resolvePluginOptions(
     }
   }
 
+  // Mode: the first layer carrying a non-null `mode` decides. null/undefined
+  // counts as absent; a value we do not recognize resolves to "shadow".
+  let mode: FilterMode | undefined
+  for (const layer of [layer1, layer2]) {
+    if (!layer || mode !== undefined || layer.mode === undefined || layer.mode === null) continue
+    const raw = layer.mode
+    mode = raw === "shadow" || raw === "enforce" || raw === "off" ? raw : "shadow"
+  }
+
   // Other options keep the legacy layer semantics: Layer 1 wins outright when
   // present, else Layer 2, else defaults.
   const base = layer1 ?? layer2 ?? {}
@@ -230,6 +264,7 @@ async function resolvePluginOptions(
     safetyWindow: (base.safetyWindow as number) ?? defaults.safetyWindow,
     minMessages: (base.minMessages as number) ?? defaults.minMessages,
     debug: base.debug === true,
+    mode: mode ?? defaults.mode,
   }
 }
 
@@ -238,10 +273,11 @@ const plugin: Plugin = async ({ directory }, options) => {
   const safetyWindow = opts.safetyWindow
   const minMessages = opts.minMessages
   const debugMode = opts.debug
+  const filterMode = opts.mode
 
-  // Gate: explicit enabled:false → inert plugin, no hook registered.
-  // An absent key resolves to ON (legacy), see resolvePluginOptions.
-  if (!opts.enabled) {
+  // Gate: explicit enabled:false or mode:"off" → inert plugin, no hook registered.
+  // An absent key resolves to ON / "enforce" (legacy), see resolvePluginOptions.
+  if (!opts.enabled || filterMode === "off") {
     return { name: "topic-context-filter" }
   }
 
@@ -250,7 +286,10 @@ const plugin: Plugin = async ({ directory }, options) => {
   const MAX_LOG_SIZE = 512 * 1024 // 512KB rolling cap
 
   async function logFilter(entry: Record<string, unknown>) {
-    const line = JSON.stringify({ ts: new Date().toISOString(), ...entry }) + "\n"
+    // Shadow runs tag every line: nothing was removed, these are would-have
+    // decisions. Enforce keeps its historical line format.
+    const stamped: Record<string, unknown> = filterMode === "shadow" ? { mode: "shadow", ...entry } : entry
+    const line = JSON.stringify({ ts: new Date().toISOString(), ...stamped }) + "\n"
     if (debugMode) console.error("[topic-context-filter]", line.trim())
     try {
       await mkdir(join(directory, FISH_TRAIL_DIR), { recursive: true })
@@ -575,6 +614,37 @@ const plugin: Plugin = async ({ directory }, options) => {
           if (keep[i] && messages[i]?.info?.role === "tool") {
             keep[i - 1] = true
           }
+        }
+
+        // Shadow mode: everything above ran exactly as enforce would (scoring,
+        // system/tool protections, every guard). Stop here — nothing is
+        // archived or removed — and report what enforce WOULD have removed.
+        if (filterMode === "shadow") {
+          let wouldRemove = 0
+          for (let i = 0; i < messages.length; i++) {
+            if (keep[i]) continue
+            wouldRemove++
+            await logFilter({
+              action: "would_remove",
+              idx: i,
+              role: messages[i]?.info?.role ?? "unknown",
+              score: scores[i],
+              reason: "other_topic",
+              preview: getMessageText(messages[i]).slice(0, 80),
+              active_topic: activeTopicId,
+            })
+          }
+          await logFilter({
+            action: "shadow",
+            total: messages.length,
+            would_remove: wouldRemove,
+            remove_ratio: removeRatio.toFixed(3),
+            active_topic: registry.active_topic,
+            effective_topic: activeTopicId,
+            topic_title: topic.title,
+            keywords_count: keywords.size,
+          })
+          return
         }
 
         // Build filtered array: collapse consecutive removed messages into placeholder
