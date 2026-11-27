@@ -46,6 +46,10 @@
  *                    manifest channel always writes an explicit value, so fresh
  *                    installs stay opt-in.
  *
+ * Telemetry: every injection turn rewrites injected-block-state.json with
+ * plugin_version (PLUGIN_VERSION) and turn_count (injection turns this process
+ * has served the current session), so a running install can be identified.
+ *
  * v1.2 feature flags (default false):
  *   - reflectiveBriefEnabled: enables reflective brief compression
  *   - adaptiveCompressionEnabled: enables adaptive compression
@@ -89,6 +93,11 @@ import { execSync } from "node:child_process"
 
 const INJECTED_STATE_FILENAME = "injected-block-state.json"
 
+// Build stamp written into injected-block-state.json, so a running install can
+// be told apart from the shipped version. Keep in step with the fish-trail
+// pack-manifest version.
+const PLUGIN_VERSION = "1.5.0"
+
 interface AdaptiveSwitch {
   ts: string
   from: string
@@ -129,6 +138,10 @@ interface InjectedBlockState {
   // v1.3: track which topic IDs have had their archive summary injected this session
   archivedTopicInjected?: string[]
   opencodeVersion: string
+  // v1.5 telemetry: build stamp + injection turns this process has served the
+  // current session (resets when the process restarts)
+  plugin_version: string
+  turn_count: number
   adaptiveState?: AdaptiveState
   _brief_metrics?: BriefMetrics
 }
@@ -1787,6 +1800,9 @@ let _debugEnabled = false
 const _archiveInjectedTopics = new Set<string>()
 // v1.3: cache getOpenCodeVersion() for the process lifetime to avoid repeated execSync
 let _cachedOpenCodeVersion: string | null = null
+// v1.5: injection turns served per session, keyed by sessionID ("" when the hook
+// input carries none). In-memory only; persisted as turn_count.
+const _turnCounts = new Map<string, number>()
 
 async function resolvePluginOptions(directory: string, fnOptions: unknown): Promise<Required<PluginOptions>> {
   const defaults: Required<PluginOptions> = {
@@ -1888,6 +1904,10 @@ const plugin: Plugin = async ({ directory, client, serverUrl }, options) => {
       _debugEnabled = pluginOpts.debug
       const fishTrailDir = join(directory, FISH_TRAIL_DIR)
       _logDir = fishTrailDir
+      // v1.5: count this injection turn for the session (persisted as turn_count)
+      const sessionKey = (input as { sessionID?: string }).sessionID ?? ""
+      const turnCount = (_turnCounts.get(sessionKey) ?? 0) + 1
+      _turnCounts.set(sessionKey, turnCount)
 
       // #158: Log resolved options on first call for debugging
       if (!_optionsLogged) {
@@ -2187,6 +2207,8 @@ const plugin: Plugin = async ({ directory, client, serverUrl }, options) => {
         layerBHash,
         layerBBlock,
         opencodeVersion: getOpenCodeVersion(),
+        plugin_version: PLUGIN_VERSION,
+        turn_count: turnCount,
         adaptiveState: _currentAdaptiveState,
         _brief_metrics: briefMetrics,
         archivedTopicInjected: allInjected,
