@@ -37,6 +37,15 @@
  *   ["path/to/plugin", { "reflectiveBriefEnabled": true }]   // v1.2: enable reflective brief compression
  *   ["path/to/plugin", { "adaptiveCompressionEnabled": true }]  // v1.2: enable adaptive compression
  *
+ * Enable gate (three-state — "key absent = legacy behavior"):
+ *   enabled: false  → OFF (inert plugin, no hook registered)
+ *   enabled: true   → ON
+ *   key absent      → ON. Before v3.1 there was no such key and a registered
+ *                    plugin was live, so an absent key keeps that intent rather
+ *                    than silently disabling an upgraded install. The pack
+ *                    manifest channel always writes an explicit value, so fresh
+ *                    installs stay opt-in.
+ *
  * v1.2 feature flags (default false):
  *   - reflectiveBriefEnabled: enables reflective brief compression
  *   - adaptiveCompressionEnabled: enables adaptive compression
@@ -963,9 +972,10 @@ class TopicDetector {
 const FISH_TRAIL_DIR = ".petfish/fish-trail"
 
 interface PluginOptions {
-  // v3.1: master switch for topic-context injection. Default OFF — injection is
-  // opt-in. Read from opencode.json because OpenCode does not deliver plugin
-  // options at runtime (#158).
+  // Master switch for topic-context injection — tri-state: explicit false →
+  // OFF, explicit true → ON, key absent → ON (legacy; see resolvePluginOptions).
+  // Read from opencode.json because OpenCode does not deliver plugin options
+  // at runtime (#158).
   enabled?: boolean
   maxTopics?: number
   maxSummaryLen?: number
@@ -1757,6 +1767,13 @@ async function extractUserMessage(input: unknown): Promise<string> {
  *   2. opencode.json plugin tuple entry matching this plugin filename
  *   3. Environment variable FISH_TRAIL_DETECTION_MODE
  *   4. Hardcoded defaults
+ *
+ * `enabled` is tri-state — "key absent = legacy behavior":
+ * explicit false → OFF · explicit true → ON · absent → ON.
+ * Before v3.1 there was no such key and a registered plugin was live, so an
+ * absent key keeps that intent instead of silently disabling an upgraded
+ * install. The pack manifest channel always writes an explicit value, so
+ * fresh installs stay opt-in.
  */
 const PLUGIN_FILENAME = "system-prompt-context-inject"
 let _optionsLogged = false
@@ -1773,7 +1790,7 @@ let _cachedOpenCodeVersion: string | null = null
 
 async function resolvePluginOptions(directory: string, fnOptions: unknown): Promise<Required<PluginOptions>> {
   const defaults: Required<PluginOptions> = {
-    enabled: false,
+    enabled: true,
     maxTopics: 5,
     maxSummaryLen: 200,
     detectionMode: "disk",
@@ -1784,23 +1801,13 @@ async function resolvePluginOptions(directory: string, fnOptions: unknown): Prom
   }
 
   // Layer 1: function argument
-  if (fnOptions && typeof fnOptions === "object" && Object.keys(fnOptions as Record<string, unknown>).length > 0) {
-    const raw = fnOptions as Record<string, unknown>
-    const rawMode = raw.detectionMode as string | undefined
-    const rawCompress = raw.compressionLevel as string | undefined
-    return {
-      enabled: raw.enabled === true,
-      maxTopics: (raw.maxTopics as number) ?? defaults.maxTopics,
-      maxSummaryLen: (raw.maxSummaryLen as number) ?? defaults.maxSummaryLen,
-      detectionMode: rawMode === "realtime" || rawMode === "experimental.realtime" ? "realtime" : "disk",
-      compressionLevel: rawCompress === "full" ? "full" : "compact",
-      debug: raw.debug === true,
-      reflectiveBriefEnabled: raw.reflectiveBriefEnabled === true,
-      adaptiveCompressionEnabled: raw.adaptiveCompressionEnabled === true,
-    }
-  }
+  const layer1: Record<string, unknown> | null =
+    fnOptions && typeof fnOptions === "object" && Object.keys(fnOptions as Record<string, unknown>).length > 0
+      ? (fnOptions as Record<string, unknown>)
+      : null
 
-  // Layer 2: read from opencode.json
+  // Layer 2: opencode.json plugin tuple entry matching this plugin filename
+  let layer2: Record<string, unknown> | null = null
   try {
     const configPath = join(directory, "opencode.json")
     const configRaw = await readFile(configPath, "utf-8")
@@ -1813,24 +1820,42 @@ async function resolvePluginOptions(directory: string, fnOptions: unknown): Prom
           const path = String(entry[0])
           const opts = entry[1] as Record<string, unknown>
           if (path.includes(PLUGIN_FILENAME) && opts && typeof opts === "object") {
-            const rawMode = opts.detectionMode as string | undefined
-            const rawCompress = opts.compressionLevel as string | undefined
-            return {
-              enabled: opts.enabled === true,
-              maxTopics: (opts.maxTopics as number) ?? defaults.maxTopics,
-              maxSummaryLen: (opts.maxSummaryLen as number) ?? defaults.maxSummaryLen,
-              detectionMode: rawMode === "realtime" || rawMode === "experimental.realtime" ? "realtime" : "disk",
-              compressionLevel: rawCompress === "full" ? "full" : "compact",
-              debug: opts.debug === true,
-              reflectiveBriefEnabled: opts.reflectiveBriefEnabled === true,
-              adaptiveCompressionEnabled: opts.adaptiveCompressionEnabled === true,
-            }
+            layer2 = opts
+            break
           }
         }
       }
     }
   } catch {
     // opencode.json not found or parse failed — continue to env fallback
+  }
+
+  // Gate: the first layer carrying its own `enabled` key decides
+  // (true → ON, anything else → OFF); absent everywhere → default (ON).
+  // `raw.enabled === true` alone could not tell an explicit false from absent.
+  let enabled: boolean | undefined
+  for (const layer of [layer1, layer2]) {
+    if (layer && enabled === undefined && Object.hasOwn(layer, "enabled")) {
+      enabled = layer.enabled === true
+    }
+  }
+
+  // Other options keep the legacy layer semantics: Layer 1 wins outright when
+  // present, else Layer 2, else the env/default layers below.
+  const base = layer1 ?? layer2
+  if (base) {
+    const rawMode = base.detectionMode as string | undefined
+    const rawCompress = base.compressionLevel as string | undefined
+    return {
+      enabled: enabled ?? defaults.enabled,
+      maxTopics: (base.maxTopics as number) ?? defaults.maxTopics,
+      maxSummaryLen: (base.maxSummaryLen as number) ?? defaults.maxSummaryLen,
+      detectionMode: rawMode === "realtime" || rawMode === "experimental.realtime" ? "realtime" : "disk",
+      compressionLevel: rawCompress === "full" ? "full" : "compact",
+      debug: base.debug === true,
+      reflectiveBriefEnabled: base.reflectiveBriefEnabled === true,
+      adaptiveCompressionEnabled: base.adaptiveCompressionEnabled === true,
+    }
   }
 
   // Layer 3: environment variable
@@ -1847,8 +1872,9 @@ const plugin: Plugin = async ({ directory, client, serverUrl }, options) => {
   // Resolve options with full fallback chain (#158)
   const pluginOptsPromise = resolvePluginOptions(directory, options)
 
-  // v3.1: master switch — default OFF. When disabled, return an inert plugin so
-  // OpenCode still registers the module but no topic blocks are injected.
+  // Master switch: explicit enabled:false → inert plugin, so OpenCode still
+  // registers the module but no topic blocks are injected. An absent key
+  // resolves to ON (legacy), see resolvePluginOptions.
   const _resolvedOpts = await pluginOptsPromise
   if (!_resolvedOpts.enabled) {
     return { name: "system-prompt-context-inject" }

@@ -14,6 +14,15 @@
  *
  * Config via opencode.json plugin tuple:
  *   "plugin": [[ ".opencode/plugin/topic-context-filter.ts", { "enabled": true, "safetyWindow": 3, "minMessages": 10 } ]]
+ *
+ * Enable gate (three-state — "key absent = legacy behavior"):
+ *   enabled: false  → OFF (inert plugin, no hook registered)
+ *   enabled: true   → ON
+ *   key absent      → ON. Before v3.1 there was no such key and a registered
+ *                    plugin was live, so an absent key keeps that intent rather
+ *                    than silently disabling an upgraded install. The pack
+ *                    manifest channel always writes an explicit value, so fresh
+ *                    installs stay opt-in.
  */
 
 import type { Plugin } from "@opencode-ai/plugin"
@@ -157,35 +166,32 @@ const PLUGIN_FILENAME = "topic-context-filter"
  * runtime (#158), so we read our own opencode.json tuple as a fallback.
  * Resolution order: explicit options → opencode.json entry → defaults.
  *
- * v3.1: `enabled` defaults to FALSE. This plugin mutates the message stream,
- * so it is opt-in only — set "enabled": true in the opencode.json tuple to use it.
+ * `enabled` is tri-state — "key absent = legacy behavior":
+ * explicit false → OFF · explicit true → ON · absent → ON.
+ * Before v3.1 there was no such key and a registered plugin was live, so an
+ * absent key keeps that intent instead of silently disabling an upgraded
+ * install. The pack manifest channel always writes an explicit value, so
+ * fresh installs stay opt-in.
  */
 async function resolvePluginOptions(
   directory: string,
   fnOptions: unknown,
 ): Promise<Required<PluginOptions>> {
   const defaults: Required<PluginOptions> = {
-    enabled: false,
+    enabled: true,
     safetyWindow: 3,
     minMessages: 10,
     debug: false,
   }
 
-  const fromRaw = function (raw: Record<string, unknown>): Required<PluginOptions> {
-    return {
-      enabled: raw.enabled === true,
-      safetyWindow: (raw.safetyWindow as number) ?? defaults.safetyWindow,
-      minMessages: (raw.minMessages as number) ?? defaults.minMessages,
-      debug: raw.debug === true,
-    }
-  }
-
   // Layer 1: explicit options (unit tests / future OpenCode support)
-  if (fnOptions && typeof fnOptions === "object" && Object.keys(fnOptions as Record<string, unknown>).length > 0) {
-    return fromRaw(fnOptions as Record<string, unknown>)
-  }
+  const layer1: Record<string, unknown> | null =
+    fnOptions && typeof fnOptions === "object" && Object.keys(fnOptions as Record<string, unknown>).length > 0
+      ? (fnOptions as Record<string, unknown>)
+      : null
 
-  // Layer 2: read our tuple from opencode.json (#158 fallback)
+  // Layer 2: our tuple in opencode.json (#158 fallback)
+  let layer2: Record<string, unknown> | null = null
   try {
     const rawCfg = await readFile(join(directory, "opencode.json"), "utf-8")
     const config = JSON.parse(rawCfg) as Record<string, unknown>
@@ -195,17 +201,36 @@ async function resolvePluginOptions(
         if (Array.isArray(entry) && entry.length === 2 && String(entry[0]).includes(PLUGIN_FILENAME)) {
           const opts = entry[1]
           if (opts && typeof opts === "object") {
-            return fromRaw(opts as Record<string, unknown>)
+            layer2 = opts as Record<string, unknown>
+            break
           }
         }
       }
     }
   } catch {
-    /* no opencode.json — remain disabled */
+    /* no opencode.json — fall through to defaults */
   }
 
-  // Layer 3: defaults (disabled)
-  return defaults
+  // Gate: the first layer carrying its own `enabled` key decides
+  // (true → ON, anything else → OFF); absent everywhere → default (ON).
+  // `raw.enabled === true` alone could not tell an explicit false from absent.
+  let enabled: boolean | undefined
+  for (const layer of [layer1, layer2]) {
+    if (layer && enabled === undefined && Object.hasOwn(layer, "enabled")) {
+      enabled = layer.enabled === true
+    }
+  }
+
+  // Other options keep the legacy layer semantics: Layer 1 wins outright when
+  // present, else Layer 2, else defaults.
+  const base = layer1 ?? layer2 ?? {}
+
+  return {
+    enabled: enabled ?? defaults.enabled,
+    safetyWindow: (base.safetyWindow as number) ?? defaults.safetyWindow,
+    minMessages: (base.minMessages as number) ?? defaults.minMessages,
+    debug: base.debug === true,
+  }
 }
 
 const plugin: Plugin = async ({ directory }, options) => {
@@ -214,6 +239,8 @@ const plugin: Plugin = async ({ directory }, options) => {
   const minMessages = opts.minMessages
   const debugMode = opts.debug
 
+  // Gate: explicit enabled:false → inert plugin, no hook registered.
+  // An absent key resolves to ON (legacy), see resolvePluginOptions.
   if (!opts.enabled) {
     return { name: "topic-context-filter" }
   }
