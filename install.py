@@ -1256,8 +1256,16 @@ def update_registry(
     installed_commands: list[str],
     installed_agents: list[str],
     installed_plugins: "list[str] | None" = None,
+    installed_plugin_assets: "list[str] | None" = None,
+    installed_agent_paths: "list[str] | None" = None,
 ):
-    """Update registry entry for a pack."""
+    """Update registry entry for a pack.
+
+    ``plugin_assets`` records the runtime assets (e.g. ``.opencode/plugin/lib/*``)
+    this install copied and therefore owns. ``agent_paths`` records the exact
+    installed agent artifacts (directory or flat file) relative to the install
+    target. Both are used by uninstall to remove only pack-owned files.
+    """
     now = datetime.now(timezone.utc).isoformat()
     plugins = installed_plugins or []
     entry = {
@@ -1267,6 +1275,8 @@ def update_registry(
         "commands": installed_commands,
         "agents": installed_agents,
         "plugins": plugins,
+        "plugin_assets": list(installed_plugin_assets or []),
+        "agent_paths": list(installed_agent_paths or []),
         "skill_count": manifest.get("skill_count", len(installed_skills)),
         "command_count": manifest.get("command_count", len(installed_commands)),
         "agent_count": manifest.get("agent_count", len(installed_agents)),
@@ -1406,19 +1416,46 @@ def copy_skill(src_dir: Path, dest_dir: Path, force: bool) -> bool:
         return False
 
 
-def copy_command(src_file: Path, dest_dir: Path, force: bool) -> bool:
-    """Copy a single command file. Returns True if copied."""
+def copy_file_no_clobber(src_file: Path, dest_file: Path, force: bool) -> bool:
+    """Copy a single file to an explicit destination. Returns True if copied.
+
+    No-clobber semantics: when the destination exists and ``force`` is False the
+    copy is skipped. This is the general helper behind ``copy_command`` and the
+    flat-file agent channel.
+    """
+    src_file = Path(src_file)
+    dest_file = Path(dest_file)
     if not src_file.is_file():
         return False
-    dest_file = dest_dir / src_file.name
     if dest_file.exists() and not force:
         return False
     try:
-        dest_dir.mkdir(parents=True, exist_ok=True)
+        dest_file.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(src_file, dest_file)
         return True
     except OSError:
         return False
+
+
+def copy_command(src_file: Path, dest_dir: Path, force: bool) -> bool:
+    """Copy a single command file. Returns True if copied.
+
+    Thin wrapper over ``copy_file_no_clobber``; kept for existing callers/tests.
+    """
+    return copy_file_no_clobber(src_file, Path(dest_dir) / Path(src_file).name, force)
+
+
+def _path_rel_to_target(path: Path, target: Path) -> str:
+    """Return *path* relative to *target* with forward slashes.
+
+    Falls back to an absolute POSIX path when the path lives outside target
+    (e.g. a global install); project installs always stay inside target.
+    """
+    path = Path(path)
+    try:
+        return path.relative_to(target).as_posix()
+    except ValueError:
+        return path.as_posix()
 
 
 def resolve_skill_parent_packs(skill_names: list[str]) -> list[str]:
@@ -1457,6 +1494,7 @@ def install_pack_files(
     force: bool,
     manifest: dict,
     skill_filter: list[str] | None = None,
+    owned_agent_paths: list[str] | None = None,
 ) -> tuple[list[str], list[str], list[str]]:
     """Install skill/command/agent files from pack to target.
 
@@ -1464,6 +1502,8 @@ def install_pack_files(
         skill_filter: optional list of skill names — when set, only those
             skills are installed (F2 granular install). Pack-level
             infrastructure (rules/plugins/AGENTS.md) is still deployed.
+        owned_agent_paths: optional out-param — receives the install-target
+            relative paths of agent artifacts this run actually copied.
 
     Returns (installed_skills, installed_commands, installed_agents).
     """
@@ -1550,8 +1590,8 @@ def install_pack_files(
                 else:
                     log_warn(f"Command {cmd_name} already exists (use --force)")
 
-    # Copy agents
-    if agents_dir and pack_agents.is_dir():
+    # Copy agents (directory form `<name>/` or flat file `<name>.md`)
+    if agents_dir:
         agent_names = manifest.get("agents", [])
         for agent_entry in agent_names:
             # Agents can be specified as strings or dicts (same as skills)
@@ -1561,15 +1601,40 @@ def install_pack_files(
                 agent_name = agent_entry
             if not agent_name or not isinstance(agent_name, str):
                 continue
-            src = pack_agents / agent_name
-            if not src.is_dir():
-                continue
-            dest = Path(agents_dir) / agent_name
-            if copy_skill(src, dest, force):
-                log_success(str(dest))
-                installed_agents.append(agent_name)
+            dir_form = pack_agents / agent_name
+            flat_form = pack_agents / f"{agent_name}.md"
+            has_dir = dir_form.is_dir()
+            has_flat = flat_form.is_file()
+            if has_dir and has_flat:
+                raise ValueError(
+                    f"pack integrity error: agent '{agent_name}' exists as both "
+                    f"directory ({dir_form.name}/) and flat file ({flat_form.name}) "
+                    f"in {pack_dir.name}"
+                )
+            if not has_dir and not has_flat:
+                raise ValueError(
+                    f"pack integrity error: agent '{agent_name}' has no source "
+                    f"(neither {dir_form.name}/ nor {flat_form.name}) in {pack_dir.name}"
+                )
+            dest_dir = Path(agents_dir)
+            if has_dir:
+                dest = dest_dir / agent_name
+                if copy_skill(dir_form, dest, force):
+                    log_success(str(dest))
+                    installed_agents.append(agent_name)
+                    if owned_agent_paths is not None:
+                        owned_agent_paths.append(_path_rel_to_target(dest, target))
+                else:
+                    if dest.exists():
+                        log_warn(f"Agent {agent_name} already exists (use --force)")
             else:
-                if dest.exists():
+                dest_file = dest_dir / f"{agent_name}.md"
+                if copy_file_no_clobber(flat_form, dest_file, force):
+                    log_success(str(dest_file))
+                    installed_agents.append(agent_name)
+                    if owned_agent_paths is not None:
+                        owned_agent_paths.append(_path_rel_to_target(dest_file, target))
+                else:
                     log_warn(f"Agent {agent_name} already exists (use --force)")
 
     return installed_skills, installed_commands, installed_agents
@@ -1731,13 +1796,107 @@ TOPIC_PLUGIN_FILES = {
 }
 
 
-def install_plugin_files(source_root: Path, target: Path, pack_name: str = ""):
+_PLUGIN_TEST_SUFFIXES = (".test.ts", ".test.mjs", ".test.js", ".spec.ts")
+
+# Conservative check for a module specifier that points into the sibling lib/.
+# Covers: `from "./lib/x"`, `from './lib/x'`, `import "./lib/x"`,
+# `import './lib/x'`, dynamic `import("./lib/x")`, and `export ... from`.
+_LIB_IMPORT_RE = re.compile(
+    r"""(?:from\s*["']\./lib/|import\s*(?:\(\s*)?["']\./lib/)"""
+)
+
+
+def _entrypoint_imports_lib(src_file: Path) -> bool:
+    """True when *src_file* contains a relative ``./lib/`` module specifier."""
+    try:
+        text = Path(src_file).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False
+    return _LIB_IMPORT_RE.search(text) is not None
+
+
+def _is_plugin_test_file(name: str) -> bool:
+    """True for runtime-asset test files that must never ship."""
+    lower = name.lower()
+    return any(lower.endswith(suffix) for suffix in _PLUGIN_TEST_SUFFIXES)
+
+
+def copy_plugin_assets(
+    src_lib: Path,
+    dst_lib: Path,
+    target: Path,
+    force: bool,
+    owned: "list[str] | None" = None,
+    exclude_v2: bool = False,
+) -> None:
+    """Recursively copy a plugin runtime ``lib/`` tree, preserving relative paths.
+
+    Non-TS assets (e.g. ``taxonomy.json``) are copied byte-for-byte. Test files
+    are always excluded. With ``force`` False an existing destination file is
+    left untouched and is not recorded as owned. When ``owned`` is provided, the
+    install-target-relative POSIX paths of files this call actually wrote are
+    appended to it.
+    """
+    if not src_lib.is_dir():
+        return
+    for src in sorted(src_lib.rglob("*")):
+        if not src.is_file():
+            continue
+        rel = src.relative_to(src_lib)
+        if exclude_v2 and "v2" in rel.parts:
+            continue
+        if _is_plugin_test_file(src.name):
+            continue
+        dst = dst_lib / rel
+        if dst.exists() and not force:
+            log_warn(f"{_path_rel_to_target(dst, target)} already exists (use --force)")
+            continue
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src, dst)
+        if owned is not None:
+            owned.append(_path_rel_to_target(dst, target))
+
+
+def manifest_plugin_basenames(manifest: dict | None) -> "set[str]":
+    """Return the basenames of plugin entrypoints declared by a pack manifest.
+
+    Both the source and target basenames are included: the legacy channel globs
+    source files by name, while ownership is expressed on the target path.
+    """
+    names: "set[str]" = set()
+    for entry in (manifest or {}).get("plugins") or []:
+        try:
+            source_rel, target_rel, _options = _normalize_plugin_entry(entry)
+        except ValueError:
+            continue
+        names.add(Path(source_rel).name)
+        names.add(Path(target_rel).name)
+    return names
+
+
+def install_plugin_files(
+    source_root: Path,
+    target: Path,
+    pack_name: str = "",
+    manifest: dict | None = None,
+    force: bool = False,
+):
     """Deploy lib/plugin/*.ts to target/.opencode/plugin/ (skip topic-detector.ts).
 
     Topic (fish-trail) plugins are deployed only when the fish-trail pack itself
     is being installed. In remote mode (uv run https://...), source_root
     (SCRIPT_ROOT) is a temp dir without lib/plugin/. Fall back to the extracted
     core repo which has lib/plugin/.
+
+    Coherence with the manifest plugin channel (R2):
+      * entrypoints declared in the pack manifest's ``plugins`` list are owned by
+        that channel and are skipped here, so the legacy channel cannot
+        pre-copy a lib-less entrypoint and defeat the manifest channel;
+      * the runtime ``lib/plugin/lib/`` tree is copied **only when at least one
+        entrypoint the legacy channel actually copies imports ``./lib/``**. This
+        prevents the legacy channel from stealing ownership of a lib that only
+        manifest-owned entrypoints need (e.g. governance/epistemic). Existing
+        files are not clobbered unless ``force``.
     """
     src_plugin_dir = source_root / "lib" / "plugin"
     if not src_plugin_dir.is_dir():
@@ -1749,7 +1908,13 @@ def install_plugin_files(source_root: Path, target: Path, pack_name: str = ""):
     dst_plugin_dir = target / ".opencode" / "plugin"
     dst_plugin_dir.mkdir(parents=True, exist_ok=True)
 
-    for src in src_plugin_dir.glob("*.ts"):
+    manifest_owned = manifest_plugin_basenames(manifest)
+
+    # First decide which entrypoints this run owns/copies, then whether any of
+    # them needs the runtime lib tree. Reading the source (not the target) keeps
+    # the decision independent of an older installed copy.
+    to_copy: "list[Path]" = []
+    for src in sorted(src_plugin_dir.glob("*.ts")):
         if not src.is_file():
             continue
         # topic-detector.ts is inlined into system-prompt-context-inject.ts (#160/#161)
@@ -1759,8 +1924,30 @@ def install_plugin_files(source_root: Path, target: Path, pack_name: str = ""):
         # Topic plugins ship only with the fish-trail pack
         if src.name in TOPIC_PLUGIN_FILES and pack_name != "fish-trail":
             continue
+        # Manifest-declared entrypoints belong to the pack plugin channel.
+        if src.name in manifest_owned:
+            log(f"    = {src.name} is manifest-owned, skipped by legacy channel")
+            continue
+        to_copy.append(src)
+
+    legacy_needs_lib = any(_entrypoint_imports_lib(src) for src in to_copy)
+
+    for src in to_copy:
         shutil.copy2(src, dst_plugin_dir / src.name)
         log_success(f".opencode/plugin/{src.name}")
+
+    # Only ship the runtime lib tree when a legacy-owned entrypoint needs it.
+    if legacy_needs_lib:
+        copy_plugin_assets(
+            src_plugin_dir / "lib",
+            dst_plugin_dir / "lib",
+            target,
+            force,
+            owned=None,
+            exclude_v2=True,
+        )
+    elif to_copy and (src_plugin_dir / "lib").is_dir():
+        log("    = legacy entrypoints do not import ./lib/, skipping runtime lib copy")
 
 
 def register_plugin_in_config(config_file: Path, pack_name: str = ""):
@@ -1819,18 +2006,26 @@ def install_pack_plugins(
     plat_dirs: dict,
     force: bool,
     manifest: dict,
+    owned_assets: "list[str] | None" = None,
 ) -> "list[str]":
     """Install pack-manifest plugins entries (the pack plugin channel, #289).
 
     Copies payload files into the install root and registers them in the
     platform opencode.json `plugin` array. Returns the registered target
     paths (install-root-relative), regardless of whether a copy was needed.
+
+    For every entrypoint whose source has a sibling ``lib/`` directory, that
+    runtime tree is copied to the entrypoint's target ``lib/`` (shared source
+    trees are copied once). Asset files are never registered as plugins. When
+    ``owned_assets`` is provided, the install-target-relative POSIX paths of
+    asset files actually written are appended to it (for uninstall ownership).
     """
     declared = manifest.get("plugins") or []
     if not declared:
         return []
     registered: "list[str]" = []
     config_entries: list = []
+    seen_libs: "set[tuple[str, str]]" = set()
     for entry in declared:
         source_rel, target_rel, options = _normalize_plugin_entry(entry)
         src = pack_dir / source_rel
@@ -1842,6 +2037,16 @@ def install_pack_plugins(
             log_success(target_rel)
         registered.append(target_rel)
         config_entries.append([target_rel, options] if options else target_rel)
+
+        # Runtime assets: copy the entrypoint's sibling lib/ tree (deduped).
+        src_lib = src.parent / "lib"
+        if src_lib.is_dir():
+            dst_lib = dst.parent / "lib"
+            key = (str(src_lib.resolve()), str(dst_lib.resolve()))
+            if key not in seen_libs:
+                seen_libs.add(key)
+                copy_plugin_assets(src_lib, dst_lib, target, force, owned_assets)
+
     config_file = plat_dirs.get("config_file")
     if config_file and config_entries:
         cfg_path = Path(config_file) if Path(config_file).is_absolute() else target / config_file
@@ -2221,8 +2426,10 @@ def install_single_pack(
     skills_dir = plat_dirs.get("skills_dir")
 
     # Step 1: Copy skills/agents/commands (existing Phase 0+1)
+    owned_agent_paths: "list[str]" = []
     installed_skills, installed_commands, installed_agents = install_pack_files(
-        pack_dir, target, plat_dirs, force, manifest, skill_filter=skill_filter
+        pack_dir, target, plat_dirs, force, manifest, skill_filter=skill_filter,
+        owned_agent_paths=owned_agent_paths,
     )
 
     # Step 2: Write L1 rules file (opencode platform only, for L1 packs)
@@ -2236,7 +2443,11 @@ def install_single_pack(
 
         # Install plugin files (idempotent, runs for each L1 pack)
         # Plugin registration in config deferred until after opencode.json merge (Step 5)
-        install_plugin_files(SCRIPT_ROOT, target, pack_name)
+        # Manifest-owned entrypoints are skipped here (the manifest channel owns
+        # them); the runtime lib/ tree still ships so legacy entrypoints resolve.
+        install_plugin_files(
+            SCRIPT_ROOT, target, pack_name, manifest=manifest, force=force
+        )
 
     # Step 3: Deploy MCP servers
     if is_opencode and not use_global:
@@ -2298,9 +2509,11 @@ def install_single_pack(
     # Step 5.6: pack-manifest `plugins` channel (#289) — per-pack plugin
     # delivery, independent of the legacy lib/plugin L1 pipeline above.
     installed_plugins: list = []
+    owned_plugin_assets: "list[str]" = []
     if is_opencode and not use_global and manifest.get("plugins"):
         installed_plugins = install_pack_plugins(
-            pack_dir, target, plat_dirs, force, manifest
+            pack_dir, target, plat_dirs, force, manifest,
+            owned_assets=owned_plugin_assets,
         )
 
     # Step 6: Translate instructions for secondary platforms
@@ -2324,6 +2537,8 @@ def install_single_pack(
         installed_commands,
         installed_agents,
         installed_plugins=installed_plugins,
+        installed_plugin_assets=owned_plugin_assets,
+        installed_agent_paths=owned_agent_paths,
     )
 
     # Summary
@@ -2461,6 +2676,110 @@ def remove_unique_config_entries(
 # ---------------------------------------------------------------------------
 # Phase 4: Uninstall pack
 # ---------------------------------------------------------------------------
+def _prune_empty_dirs(start: Path, stop: Path) -> None:
+    """Remove empty directories from *start* upwards, never removing *stop*."""
+    current = Path(start)
+    stop = Path(stop)
+    while current != stop and stop in current.parents:
+        try:
+            if current.is_dir() and not any(current.iterdir()):
+                current.rmdir()
+            else:
+                break
+        except OSError:
+            break
+        current = current.parent
+
+
+def remove_agent_entries(
+    entry: dict,
+    manifest_agents: list,
+    target: Path,
+    agents_dir: Path | str | None,
+) -> int:
+    """Remove agent artifacts owned by one pack. Returns number removed.
+
+    New registry entries record ``agent_paths`` (exact files/directories this
+    install created). When present, only those paths are removed. Old entries
+    have no ``agent_paths`` and fall back to directory-only removal using the
+    entry's ``agents`` list; an explicitly present empty list stays empty (it is
+    never resurrected from the manifest).
+    """
+    removed = 0
+    target = Path(target)
+
+    if "agent_paths" in entry and entry.get("agent_paths") is not None:
+        for rel in entry.get("agent_paths") or []:
+            path = target / rel
+            if path.is_file():
+                path.unlink(missing_ok=True)
+                log(f"    - {rel}")
+                removed += 1
+                _prune_empty_dirs(path.parent, target)
+            elif path.is_dir():
+                shutil.rmtree(path, ignore_errors=True)
+                log(f"    - {rel}")
+                removed += 1
+                _prune_empty_dirs(path.parent, target)
+        return removed
+
+    # Legacy entry: directory-only removal. Do not fall back to the manifest
+    # when the registry carries an explicit (possibly empty) agents list.
+    if "agents" in entry:
+        agents_list = entry.get("agents") or []
+    else:
+        agents_list = manifest_agents or []
+    if agents_dir:
+        for agent_name in agents_list:
+            if not agent_name:
+                continue
+            agent_dir = Path(agents_dir) / agent_name
+            if agent_dir.is_dir():
+                shutil.rmtree(agent_dir, ignore_errors=True)
+                log(f"    - agents/{agent_name}")
+                removed += 1
+    return removed
+
+
+def remove_plugin_assets(
+    target: Path,
+    pack_name: str,
+    entry: dict,
+    registry: dict,
+) -> int:
+    """Remove plugin runtime assets owned by one pack. Returns number removed.
+
+    A path is kept when another installed pack's registry entry also lists it
+    (shared lib). Files not recorded in this entry are never touched.
+    """
+    assets = entry.get("plugin_assets") or []
+    if not assets:
+        return 0
+    shared: "set[str]" = set()
+    for other_name, other_entry in (registry.get("packs") or {}).items():
+        if other_name == pack_name or not isinstance(other_entry, dict):
+            continue
+        shared.update(other_entry.get("plugin_assets") or [])
+
+    removed = 0
+    target = Path(target)
+    for rel in assets:
+        if rel in shared:
+            continue
+        path = target / rel
+        if path.is_file():
+            path.unlink(missing_ok=True)
+            log(f"    - {rel}")
+            removed += 1
+            _prune_empty_dirs(path.parent, target)
+    return removed
+
+
+def install_result_exit_code(success_count: int, total_count: int) -> int:
+    """Exit code for an install run: 0 only when every requested pack succeeded."""
+    return 0 if (0 < success_count == total_count) else 1
+
+
 def uninstall_pack(
     pack_alias: str,
     target: Path,
@@ -2525,7 +2844,6 @@ def uninstall_pack(
     entry = packs.get(pack_name) or {}
     skills_list = entry.get("skills") or (manifest or {}).get("skills", [])
     commands_list = entry.get("commands") or (manifest or {}).get("commands", [])
-    agents_list = entry.get("agents") or (manifest or {}).get("agents", [])
     plugins_list = entry.get("plugins") or []
     if not plugins_list and manifest:
         plugins_list = [
@@ -2582,15 +2900,14 @@ def uninstall_pack(
                 log(f"    - commands/{cmd}.md")
                 removed += 1
 
-    # Remove agent directories
+    # Remove agent artifacts (owned paths when recorded, else dir-only legacy)
     agents_dir = plat_dirs.get("agents_dir")
-    if agents_dir:
-        for agent_name in agents_list:
-            agent_dir = Path(agents_dir) / agent_name
-            if agent_dir.is_dir():
-                shutil.rmtree(agent_dir, ignore_errors=True)
-                log(f"    - agents/{agent_name}")
-                removed += 1
+    removed += remove_agent_entries(
+        entry,
+        (manifest or {}).get("agents", []),
+        target,
+        agents_dir,
+    )
 
     # Remove pack-declared plugin files + their opencode.json registrations (#289)
     if plugins_list:
@@ -2608,6 +2925,9 @@ def uninstall_pack(
                 else target / plugin_config_rel
             )
             remove_plugins_from_config(plugin_cfg_path, plugins_list)
+
+    # Remove plugin runtime assets this pack owns (shared lib is preserved)
+    removed += remove_plugin_assets(target, pack_name, entry, registry)
 
     # Remove AGENTS.md inline section
     instructions_file = plat_dirs.get("instructions_file")
@@ -3429,6 +3749,7 @@ def main():
 
     # Final summary
     banner(f"Done: {success_count}/{len(pack_names)} pack(s) processed")
+    exit_code = install_result_exit_code(success_count, len(pack_names))
     if failed_packs:
         # (#265) Never let a partial "all" run look like success: list what was
         # skipped and fail the run so automated agents get a real signal.
@@ -3440,9 +3761,13 @@ def main():
             + ",".join(failed_packs)
             + " (plus --force if needed) after reviewing the warnings above."
         )
-        return 1
+    elif exit_code != 0:
+        log_warn(
+            f"Incomplete install: only {success_count}/{len(pack_names)} "
+            "requested pack(s) succeeded."
+        )
 
-    return 0
+    return exit_code
 
 
 # ---------------------------------------------------------------------------

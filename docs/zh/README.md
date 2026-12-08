@@ -96,10 +96,12 @@ Companion Gateway在每条消息前**程序化执行**（v3.0+ 通过 companion-
 
 | 别名 | 定位 | 规模 |
 |------|------|------|
-| `companion` | 胖鱼本体——常伴核心，2个核心skill（fish-brain 鱼伴、fish-market 鱼市） | 2 skills, 1 cmd |
+| `companion` | 胖鱼本体——常伴核心，2个核心skill（fish-brain 鱼伴、fish-market 鱼市），11个原生agent + governance/epistemic插件 | 2 skills, 1 cmd |
 | `init` | 项目初始化向导 | 1 skill, 1 cmd |
 | `petfish` | 工程写作风格套件 — 3 skills: `petfish-style-rewriter`、`de-ai-detector`、`style-extractor` | 3 skills |
 | `toolchain` | Skill生命周期工具链——9个skill，从创作到上架 | 9 skills |
+
+> `companion` pack（1.13.0）另随包分发11个原生OpenCode agent（扁平`.md`文件，安装到`.opencode/agents/`下），并注册3个插件入口：`companion-gateway.ts`（Gateway）、`governance.ts`（编排守卫，默认启用）、`epistemic.ts`（可选，默认关闭）。详见[Companion Gateway技术文档](companion-gateway.md)。
 
 ## 15个可选包（通过 petfish-market 获取）
 > 可选包通过 [petfish-market](https://github.com/kylecui/petfish-market) 分发。安装命令自动解析，用户无感知。
@@ -215,6 +217,10 @@ Upgrade PEtFiSh by following: https://raw.githubusercontent.com/kylecui/petfish.
 ---
 
 ## 版本历史
+
+### Unreleased — Companion 1.13.0（治理 + 认知 + 原生Agents）
+
+- **Companion 1.13.0（未发布）**：`companion` pack新增治理插件（默认启用）、认知插件（epistemic，默认关闭）与11个原生OpenCode agent，以扁平`.md`文件安装到`.opencode/agents/`下——`sisyphus`与`atlas`可作主Agent；`oracle`、`metis`、`momus`、`prometheus`、`explore`、`librarian`、`sisyphus-junior`、`multimodal-looker`、`hephaestus`为子Agent。agent文件可移植（不锁定模型、无机器特定路径）；在项目`opencode.json`的`agent.<id>.model`下按agent绑定模型，`default_agent`需自行设置——安装器从不写入。新增编排守卫（对`sisyphus`/`atlas`阻断`.sisyphus/`/`.petfish/`/`.opencode/`之外的直接写入、4次读取预算、可变shell阻断）、可选认知回路、OpenCode 1.18.x权限模型说明（复数`permissions:`键无效），以及`env_switch.py`/`verify_container.py`/`prompt_evolution.py`工具。详见[Companion Gateway技术文档](companion-gateway.md)。
 
 ### v3.7 — 代码审查注释
 

@@ -52,11 +52,13 @@ GOOD_MANIFEST = {
 ALL_CHECKS = (
     "check_ci_green",
     "check_install",
+    "check_installed_payload",
     "check_market_refs",
     "check_agents_rules_sync",
     "check_pack_version_drift",
     "check_plugin_contracts",
     "check_topic_plugin_parity",
+    "check_companion_parity",
 )
 
 

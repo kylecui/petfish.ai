@@ -129,6 +129,8 @@ Any FAIL line carries its own fix hint (usually re-run Step 3 with `--force`). T
 
    Both must succeed. If `petfish-companion.md` has no "Gateway Trace" or `petfish-toolchain.md` is missing, re-run Step 3 with `--force` (fixes the pre-v3.x rules-file collision where the toolchain pack overwrote companion rules).
 
+4. **Native agents and governance/epistemic plugins (Companion 1.13.0)** — upgrading `companion` writes 11 agent files under `.opencode/agents/` and registers `governance.ts` (orchestrator guard, enabled by default) and `epistemic.ts` (opt-in, disabled by default). The installer never sets `default_agent`; to start sessions with the sisyphus persona, set `"default_agent": "sisyphus"` in the project `opencode.json` or run `uv run scripts/env_switch.py switch --stack native`. Permission guidance for OpenCode 1.18.x (the plural `permissions:` key is inert) is in [docs/companion-gateway.md](companion-gateway.md).
+
 ---
 
 ## Step 4: Handle legacy pack cleanup

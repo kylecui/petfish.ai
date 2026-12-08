@@ -1,18 +1,28 @@
 {
   "name": "petfish-companion-skill",
-  "version": "1.12.0",
+  "version": "1.13.0",
   "legacy_names": ["companion"],
   "description": "PEtFiSh Brain (鱼伴) — Sensing, routing, registry query, and marketplace search",
   "compatibility": "opencode",
   "skill_count": 2,
   "command_count": 1,
-  "agent_count": 0,
+  "agent_count": 11,
   "mcp_count": 2,
   "mcps": ["skill-registry", "usage-cost"],
   "plugins": [
-    ".opencode/plugin/companion-gateway.ts"
+    ".opencode/plugin/companion-gateway.ts",
+    {
+      "source": ".opencode/plugin/governance.ts",
+      "target": ".opencode/plugin/governance.ts",
+      "options": {"enabled": true}
+    },
+    {
+      "source": ".opencode/plugin/epistemic.ts",
+      "target": ".opencode/plugin/epistemic.ts",
+      "options": {"enabled": false, "enforce": false}
+    }
   ],
-  "plugin_count": 1,
+  "plugin_count": 3,
   "skills": [
     "fish-brain",
     "fish-market"
@@ -20,7 +30,19 @@
   "commands": [
     "petfish"
   ],
-  "agents": [],
+  "agents": [
+    "atlas",
+    "explore",
+    "hephaestus",
+    "librarian",
+    "metis",
+    "momus",
+    "multimodal-looker",
+    "oracle",
+    "prometheus",
+    "sisyphus",
+    "sisyphus-junior"
+  ],
   "contents": [
     "AGENTS.md",
     ".opencode/skills/fish-brain/SKILL.md",
@@ -36,6 +58,17 @@
     ".opencode/mcp/skill-registry/server.py",
     ".opencode/mcp/usage-cost/server.py",
     ".opencode/mcp/skill-vault/server.py",
-    ".opencode/plugin/companion-gateway.ts"
+    ".opencode/plugin/companion-gateway.ts",
+    ".opencode/agents/atlas.md",
+    ".opencode/agents/explore.md",
+    ".opencode/agents/hephaestus.md",
+    ".opencode/agents/librarian.md",
+    ".opencode/agents/metis.md",
+    ".opencode/agents/momus.md",
+    ".opencode/agents/multimodal-looker.md",
+    ".opencode/agents/oracle.md",
+    ".opencode/agents/prometheus.md",
+    ".opencode/agents/sisyphus.md",
+    ".opencode/agents/sisyphus-junior.md"
   ]
 }

@@ -4,17 +4,30 @@
 MUST pass before `gh release create`. Checks:
 1. CI is green on master
 2. All packs install to a clean temp directory
-3. Contract validators pass in INSTALLED context (not source repo)
-4. Market index refs point to the latest tag
-5. agents-rules copies in sync (repo root vs pack dirs)
-6. Pack content drift requires pack-manifest version bump
-7. Plugin hook outputs are mutated, never rebound
-8. Topic plugin copies are byte-identical; manifest plugins channel is exact
+3. A real install of companion+course has the complete, correct payload
+   (agents, plugin lib, import closure, opencode.json, registry) and uninstalls
+   without touching another pack's files
+4. Contract validators pass in INSTALLED context (not source repo)
+5. Market index refs point to the latest tag
+6. agents-rules copies in sync (repo root vs pack dirs)
+7. Pack content drift requires a STRICTLY GREATER pack-manifest version bump
+8. Plugin hook outputs are mutated, never rebound
+9. Topic plugin copies are byte-identical; manifest plugins channel is exact
+10. Companion governance/epistemic + runtime lib are byte-identical across the
+    three copies, and dev agents match the pack copies
 
-Usage: uv run python scripts/pre_release_check.py [--tag vX.Y.Z]
-Exit: 0 = all checks pass, 1 = BLOCKED (fix before release)
+Usage:
+    uv run python scripts/pre_release_check.py [--tag vX.Y.Z]
+    uv run python scripts/pre_release_check.py --list-checks
+    uv run python scripts/pre_release_check.py --check installed-payload
+    uv run python scripts/pre_release_check.py --check companion-parity --check pack-version-drift
+Exit: 0 = all checks pass, 1 = BLOCKED (fix before release), 2 = bad CLI usage
 """
+import argparse
+import hashlib
 import json
+import os
+import re
 import shutil
 import subprocess
 import sys
@@ -25,8 +38,355 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 failures: list[str] = []
 
 
-def run(cmd: list[str], cwd: Path | None = None, check: bool = True) -> subprocess.CompletedProcess:
-    return subprocess.run(cmd, capture_output=True, text=True, cwd=cwd, check=check)
+def run(
+    cmd: list[str],
+    cwd: Path | None = None,
+    check: bool = True,
+    env: dict | None = None,
+) -> subprocess.CompletedProcess:
+    return subprocess.run(cmd, capture_output=True, text=True, cwd=cwd, check=check, env=env)
+
+
+# ---------------------------------------------------------------------------
+# Shared constants / helpers (new gates)
+# ---------------------------------------------------------------------------
+COMPANION_PACK = REPO_ROOT / "packs" / "core" / "petfish-companion-skill"
+COURSE_PACK = REPO_ROOT / "packs" / "optional" / "opencode-course-skills-pack"
+COMPANION_MANIFEST = COMPANION_PACK / "pack-manifest.json"
+COURSE_MANIFEST = COURSE_PACK / "pack-manifest.json"
+COMPANION_PLUGIN_DIR = COMPANION_PACK / ".opencode" / "plugin"
+COMPANION_LIB_SRC = COMPANION_PLUGIN_DIR / "lib"
+GOVERNANCE_ENTRYPOINTS = ("governance.ts", "epistemic.ts")
+RUNTIME_LIB_SUBDIR = "lib"
+PAYLOAD_PACK_NAMES = ("companion", "course")
+
+
+def _sha256_file(path: Path) -> str:
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def _is_test_file(name: str) -> bool:
+    """True for `*.test.*` runtime test files that must never ship."""
+    return ".test." in name.lower()
+
+
+def _norm_rel(value) -> str:
+    """Normalize a path used in registry/config to forward slashes."""
+    s = str(value).replace("\\", "/")
+    while s.startswith("./"):
+        s = s[2:]
+    return s
+
+
+def _manifest_agents(manifest_path: Path) -> list[str]:
+    data = json.loads(Path(manifest_path).read_text(encoding="utf-8"))
+    names = []
+    for entry in data.get("agents", []):
+        name = entry.get("name", "") if isinstance(entry, dict) else entry
+        if isinstance(name, str) and name:
+            names.append(name)
+    return names
+
+
+# ---------------------------------------------------------------------------
+# Semver comparison (unit-testable; used by the version-drift gate)
+# ---------------------------------------------------------------------------
+_SEMVER_RE = re.compile(r"^v?(\d+(?:\.\d+)*)$")
+
+
+def version_tuple(value) -> "tuple[int, ...]":
+    """Parse a dotted numeric version into a tuple of ints.
+
+    Accepts an optional leading ``v`` and any number of dot-separated numeric
+    components (``2.0`` and ``1.9.9`` both parse). Non-semver input raises
+    ``ValueError`` so callers can fail loudly with a clear message.
+    """
+    match = _SEMVER_RE.match(str(value).strip())
+    if not match:
+        raise ValueError(f"not a semver version: {value!r}")
+    return tuple(int(part) for part in match.group(1).split("."))
+
+
+def is_version_greater(candidate, baseline) -> bool:
+    """True iff ``candidate`` is a strictly greater semver than ``baseline``.
+
+    Missing components are zero-padded before comparison (so ``2.0`` > ``1.9.9``).
+    Non-semver input on either side returns ``False`` (the drift gate validates
+    with :func:`version_tuple` first so it can report a precise error).
+    """
+    try:
+        left = version_tuple(candidate)
+        right = version_tuple(baseline)
+    except (TypeError, ValueError):
+        return False
+    width = max(len(left), len(right))
+    left = left + (0,) * (width - len(left))
+    right = right + (0,) * (width - len(right))
+    return left > right
+
+
+# ---------------------------------------------------------------------------
+# Relative-import closure resolver
+# ---------------------------------------------------------------------------
+_REL_IMPORT_RE = re.compile(r"""(?:from|import)\s*(?:\(\s*)?["']([^"']+)["']""")
+
+
+def extract_relative_imports(text: str) -> list[str]:
+    """Return module specifiers from `from "..."` / `import "..."` that start
+    with ``./`` or ``../`` (including dynamic ``import("./x")``)."""
+    specs = []
+    for match in _REL_IMPORT_RE.finditer(text):
+        spec = match.group(1)
+        if spec.startswith("./") or spec.startswith("../"):
+            specs.append(spec)
+    return specs
+
+
+def resolve_relative_import(base_file: Path, specifier: str) -> Path | None:
+    """Resolve a relative specifier against *base_file*'s directory.
+
+    Tries the literal path first, then ``.ts`` / ``.js`` / ``.json`` /
+    ``/index.ts`` appended. Returns the first existing file, else ``None``.
+    """
+    base = Path(base_file).parent
+    literal = base / specifier
+    candidates = [
+        literal,
+        Path(str(literal) + ".ts"),
+        Path(str(literal) + ".js"),
+        Path(str(literal) + ".json"),
+        literal / "index.ts",
+    ]
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def find_unresolved_imports(entry_files) -> list[str]:
+    """Transitively resolve relative imports from *entry_files*.
+
+    Returns human-readable strings for every specifier that does not resolve to
+    an existing installed file. Only ``.ts``/``.js``/``.tsx``/``.jsx`` imports
+    are traversed further; JSON and other assets are terminal.
+    """
+    unresolved: list[str] = []
+    seen: set[Path] = set()
+    queue = [Path(f) for f in entry_files if Path(f).is_file()]
+    while queue:
+        current = queue.pop()
+        try:
+            resolved_current = current.resolve()
+        except OSError:
+            resolved_current = current
+        if resolved_current in seen:
+            continue
+        seen.add(resolved_current)
+        try:
+            text = current.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        for spec in extract_relative_imports(text):
+            resolved = resolve_relative_import(current, spec)
+            if resolved is None:
+                unresolved.append(f"{spec} (in {current.name})")
+            elif resolved.suffix in (".ts", ".js", ".tsx", ".jsx"):
+                queue.append(resolved)
+    return unresolved
+
+
+# ---------------------------------------------------------------------------
+# Byte-parity helper (unit-testable; used by companion-parity)
+# ---------------------------------------------------------------------------
+def check_tree_parity(trees, rel_files) -> list[str]:
+    """Compare ``rel_files`` (same relative names) across every directory in *trees*.
+
+    Missing-in-a-tree or SHA-256 mismatch is reported naming the file and trees.
+    """
+    problems: list[str] = []
+    for rel in rel_files:
+        digests: dict[str, str] = {}
+        missing: list[str] = []
+        for tree in trees:
+            path = Path(tree) / rel
+            if not path.is_file():
+                missing.append(str(tree))
+                continue
+            digests[str(tree)] = _sha256_file(path)
+        if missing:
+            problems.append(f"{rel}: missing in {', '.join(missing)}")
+            continue
+        if len(set(digests.values())) > 1:
+            detail = ", ".join(f"{tree}={digest[:8]}" for tree, digest in digests.items())
+            problems.append(f"{rel}: SHA-256 mismatch across trees ({detail})")
+    return problems
+
+
+def assert_installed_payload(
+    target,
+    expected_agents,
+    source_lib_dir,
+    pack_name: str = "petfish-companion-skill",
+    registry_agents=None,
+) -> "tuple[bool, list[str]]":
+    """Assert an installed *target* directory has the expected pack payload.
+
+    Pointable at ANY target directory (real install or a test fixture). Checks:
+      a. ``.opencode/agents/`` holds exactly the declared flat ``<name>.md`` files
+      b. ``.opencode/plugin/lib/`` matches the source runtime set (names + SHA-256)
+         and contains no ``*.test.*`` files
+      c. every relative import from the installed governance/epistemic entrypoints
+         (transitively through lib) resolves
+      d. ``opencode.json`` registers both entrypoints and no lib path as a plugin
+      e. ``opencode.json`` does not set ``default_agent``
+      f. the companion registry entry's ``plugin_assets`` / ``agent_paths`` match
+
+    ``expected_agents`` is the exact set of agent files that must be present in
+    the shared directory (both packs). ``registry_agents`` is the subset owned by
+    *pack_name* in the registry; it defaults to ``expected_agents`` (fixtures).
+    Returns ``(ok, problems)``; every problem names the offending path.
+    """
+    target = Path(target)
+    source_lib = Path(source_lib_dir)
+    expected_agents = list(expected_agents)
+    if registry_agents is None:
+        registry_agents = expected_agents
+    registry_agents = list(registry_agents)
+    problems: list[str] = []
+
+    # a. agents: exactly the declared flat <name>.md files
+    agents_dir = target / ".opencode" / "agents"
+    expected_agent_files = {f"{name}.md" for name in expected_agents}
+    actual_agent_files: set[str] = set()
+    if agents_dir.is_dir():
+        for entry in agents_dir.iterdir():
+            if entry.is_dir():
+                problems.append(f"unexpected agent directory: .opencode/agents/{entry.name}/")
+            elif entry.is_file():
+                actual_agent_files.add(entry.name)
+    else:
+        problems.append("missing agents directory: .opencode/agents/")
+    for name in sorted(expected_agent_files - actual_agent_files):
+        problems.append(f"missing agent file: .opencode/agents/{name}")
+    for name in sorted(actual_agent_files - expected_agent_files):
+        problems.append(f"unexpected agent file: .opencode/agents/{name}")
+
+    # b. plugin runtime lib: same names + SHA-256 as the source runtime set
+    source_lib_names: set[str] = set()
+    source_lib_hashes: dict[str, str] = {}
+    if source_lib.is_dir():
+        for path in source_lib.rglob("*"):
+            if path.is_file() and not _is_test_file(path.name):
+                rel = path.relative_to(source_lib).as_posix()
+                source_lib_names.add(rel)
+                source_lib_hashes[rel] = _sha256_file(path)
+    else:
+        problems.append(f"missing source lib dir: {source_lib}")
+
+    target_lib = target / ".opencode" / "plugin" / RUNTIME_LIB_SUBDIR
+    target_lib_names: set[str] = set()
+    target_lib_hashes: dict[str, str] = {}
+    if target_lib.is_dir():
+        for path in target_lib.rglob("*"):
+            if not path.is_file():
+                continue
+            rel = path.relative_to(target_lib).as_posix()
+            if _is_test_file(path.name):
+                problems.append(f"test file shipped in plugin lib: .opencode/plugin/lib/{rel}")
+                continue
+            target_lib_names.add(rel)
+            target_lib_hashes[rel] = _sha256_file(path)
+    else:
+        problems.append("missing installed lib directory: .opencode/plugin/lib/")
+
+    for rel in sorted(source_lib_names - target_lib_names):
+        problems.append(f"missing lib file: .opencode/plugin/lib/{rel}")
+    for rel in sorted(target_lib_names - source_lib_names):
+        problems.append(f"unexpected lib file: .opencode/plugin/lib/{rel}")
+    for rel in sorted(source_lib_names & target_lib_names):
+        if source_lib_hashes[rel] != target_lib_hashes[rel]:
+            problems.append(f"lib file hash mismatch: .opencode/plugin/lib/{rel}")
+
+    # c. import closure from governance/epistemic (transitively through lib)
+    entry_files = []
+    for name in GOVERNANCE_ENTRYPOINTS:
+        entry = target / ".opencode" / "plugin" / name
+        if entry.is_file():
+            entry_files.append(entry)
+        else:
+            problems.append(f"missing installed entrypoint: .opencode/plugin/{name}")
+    for unresolved in find_unresolved_imports(entry_files):
+        problems.append(f"unresolved import: {unresolved}")
+
+    # d/e. opencode.json plugin registration + default_agent
+    config_path = target / "opencode.json"
+    if not config_path.is_file():
+        problems.append("missing opencode.json")
+    else:
+        try:
+            config = json.loads(config_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            problems.append(f"opencode.json: unreadable ({exc})")
+            config = None
+        if isinstance(config, dict):
+            plugins = config.get("plugin")
+            if not isinstance(plugins, list):
+                problems.append("opencode.json: 'plugin' is not a list")
+            else:
+                plugin_paths = []
+                for entry in plugins:
+                    value = entry[0] if isinstance(entry, (list, tuple)) and entry else entry
+                    if isinstance(value, str):
+                        plugin_paths.append(_norm_rel(value))
+                for name in GOVERNANCE_ENTRYPOINTS:
+                    want = f".opencode/plugin/{name}"
+                    if want not in plugin_paths:
+                        problems.append(f"opencode.json plugin[] missing {want}")
+                for plugin_path in plugin_paths:
+                    if "/lib/" in plugin_path or plugin_path.startswith("lib/"):
+                        problems.append(
+                            f"opencode.json registers lib path as plugin: {plugin_path}"
+                        )
+            if "default_agent" in config:
+                problems.append(
+                    "opencode.json must not set default_agent "
+                    f"(found {config.get('default_agent')!r})"
+                )
+
+    # f. registry ownership lists (relative, forward slashes)
+    registry_path = target / ".opencode" / "installed-packs.json"
+    if not registry_path.is_file():
+        problems.append("missing registry: .opencode/installed-packs.json")
+    else:
+        try:
+            registry = json.loads(registry_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            problems.append(f"installed-packs.json: unreadable ({exc})")
+            registry = None
+        entry = ((registry or {}).get("packs") or {}).get(pack_name) if isinstance(registry, dict) else None
+        if not isinstance(entry, dict):
+            problems.append(f"registry missing entry for pack '{pack_name}'")
+        else:
+            expected_assets = {f".opencode/plugin/lib/{rel}" for rel in source_lib_names}
+            expected_agent_paths = {f".opencode/agents/{name}.md" for name in registry_agents}
+            for label in ("plugin_assets", "agent_paths"):
+                for value in entry.get(label) or []:
+                    if isinstance(value, str) and "\\" in value:
+                        problems.append(
+                            f"registry {label} must use forward slashes: {value}"
+                        )
+            assets = {_norm_rel(v) for v in (entry.get("plugin_assets") or [])}
+            agent_paths = {_norm_rel(v) for v in (entry.get("agent_paths") or [])}
+            for value in sorted(expected_assets - assets):
+                problems.append(f"registry plugin_assets missing {value}")
+            for value in sorted(assets - expected_assets):
+                problems.append(f"registry plugin_assets unexpected {value}")
+            for value in sorted(expected_agent_paths - agent_paths):
+                problems.append(f"registry agent_paths missing {value}")
+            for value in sorted(agent_paths - expected_agent_paths):
+                problems.append(f"registry agent_paths unexpected {value}")
+
+    return (not problems, problems)
 
 
 def check_ci_green():
@@ -188,6 +548,9 @@ def check_pack_version_drift():
     Guards against silent content updates (the companion pack stayed at 1.3.0
     from 2026-06-18 through v3.x while gaining companion-gateway.ts), which
     make non-forced upgrades and check-updates blind.
+
+    When the worktree version differs from the tagged version it must be
+    STRICTLY GREATER (semver). A downgrade or a non-semver value is a failure.
     """
     print("[6/6] Checking pack version drift (content change requires version bump)...")
     # Baseline must be the highest released VERSION tag. `git describe --tags` is
@@ -229,6 +592,20 @@ def check_pack_version_drift():
             if ver_now == ver_tag:
                 flagged.append(
                     f"{pack_dir.name}: content changed since {latest_tag} but version still {ver_now}"
+                )
+                continue
+            try:
+                version_tuple(ver_now)
+                version_tuple(ver_tag)
+            except (TypeError, ValueError) as exc:
+                flagged.append(
+                    f"{pack_dir.name}: non-semver version ({exc}); cannot compare {ver_tag!r} -> {ver_now!r}"
+                )
+                continue
+            if not is_version_greater(ver_now, ver_tag):
+                flagged.append(
+                    f"{pack_dir.name}: version did not strictly increase "
+                    f"({ver_tag} -> {ver_now}) since {latest_tag}"
                 )
 
     if flagged:
@@ -387,36 +764,343 @@ def check_topic_plugin_parity(repo_root: Path | None = None) -> bool:
     return True
 
 
-def main():
+def _stderr_tail(proc, limit: int = 800) -> str:
+    return (proc.stderr or proc.stdout or "").strip()[-limit:] if (proc.stderr or proc.stdout) else "(empty)"
+
+
+def check_installed_payload() -> "tuple[bool, str]":
+    """3. Real install of companion+course must produce the complete payload.
+
+    Installs into a fresh temp target with the installer invoked via
+    ``sys.executable`` (works offline / in a container) and isolated
+    ``HOME``/``USERPROFILE`` so no user-global state is read or written. When a
+    payload assertion fails, the failure names the offending path. A second
+    install then uninstalls ONLY the companion pack and asserts file ownership
+    (owned files gone, sentinels and the other pack's agents intact).
+    """
+    print("[3/10] Checking installed payload (real install + uninstall round-trip)...")
+    work_root = Path(tempfile.mkdtemp(prefix="petfish-installed-payload-"))
+    isolated_home = Path(tempfile.mkdtemp(prefix="petfish-installed-home-"))
+    tmp_primary = work_root / "primary"
+    tmp_roundtrip = work_root / "roundtrip"
+    tmp_primary.mkdir()
+    tmp_roundtrip.mkdir()
+    env = dict(os.environ)
+    env["HOME"] = str(isolated_home)
+    env["USERPROFILE"] = str(isolated_home)
+
+    def _install_cmd(target: Path) -> list[str]:
+        return [
+            sys.executable,
+            str(REPO_ROOT / "install.py"),
+            "--pack", ",".join(PAYLOAD_PACK_NAMES),
+            "--platform", "opencode",
+            "--force",
+            "--target", str(target),
+        ]
+
+    try:
+        companion_agents = _manifest_agents(COMPANION_MANIFEST)
+        course_agents = _manifest_agents(COURSE_MANIFEST)
+        expected_agents = companion_agents + course_agents
+        lib_count = sum(
+            1
+            for path in COMPANION_LIB_SRC.rglob("*")
+            if path.is_file() and not _is_test_file(path.name)
+        ) if COMPANION_LIB_SRC.is_dir() else 0
+
+        primary = run(_install_cmd(tmp_primary), cwd=REPO_ROOT, check=False, env=env)
+        if primary.returncode != 0:
+            detail = f"install exited {primary.returncode}: {_stderr_tail(primary)}"
+            failures.append(f"Installed payload: {detail}")
+            print(f"  FAIL: {detail}")
+            return False, detail
+
+        ok, problems = assert_installed_payload(
+            tmp_primary, expected_agents, COMPANION_LIB_SRC,
+            registry_agents=companion_agents,
+        )
+        if not ok:
+            for problem in problems:
+                failures.append(f"Installed payload: {problem}")
+            detail = "; ".join(problems)
+            print(f"  FAIL: {len(problems)} payload issue(s):")
+            for problem in problems:
+                print(f"    └─ {problem}")
+            return False, detail
+
+        # Ownership round-trip in a SECOND fresh target (same install).
+        second = run(_install_cmd(tmp_roundtrip), cwd=REPO_ROOT, check=False, env=env)
+        if second.returncode != 0:
+            detail = f"second install exited {second.returncode}: {_stderr_tail(second)}"
+            failures.append(f"Installed payload: {detail}")
+            print(f"  FAIL: {detail}")
+            return False, detail
+
+        sentinel_agent = tmp_roundtrip / ".opencode" / "agents" / "user-file.md"
+        sentinel_plugin = tmp_roundtrip / ".opencode" / "plugin" / "user-plugin.ts"
+        sentinel_agent.write_text("user sentinel agent\n", encoding="utf-8")
+        sentinel_plugin.write_text("// user sentinel plugin\n", encoding="utf-8")
+
+        uninstall_cmd = [
+            sys.executable,
+            str(REPO_ROOT / "install.py"),
+            "--pack", "companion",
+            "--uninstall",
+            "--platform", "opencode",
+            "--target", str(tmp_roundtrip),
+        ]
+        uninstall = run(uninstall_cmd, cwd=REPO_ROOT, check=False, env=env)
+        roundtrip_problems: list[str] = []
+        if uninstall.returncode != 0:
+            roundtrip_problems.append(
+                f"uninstall exited {uninstall.returncode}: {_stderr_tail(uninstall)}"
+            )
+        for name in companion_agents:
+            if (tmp_roundtrip / ".opencode" / "agents" / f"{name}.md").exists():
+                roundtrip_problems.append(
+                    f"uninstall left owned agent: .opencode/agents/{name}.md"
+                )
+        if (tmp_roundtrip / ".opencode" / "plugin" / "lib").exists():
+            roundtrip_problems.append("uninstall left .opencode/plugin/lib/")
+        if not sentinel_agent.is_file():
+            roundtrip_problems.append("uninstall removed user sentinel: .opencode/agents/user-file.md")
+        if not sentinel_plugin.is_file():
+            roundtrip_problems.append("uninstall removed user sentinel: .opencode/plugin/user-plugin.ts")
+        for name in course_agents:
+            if not (tmp_roundtrip / ".opencode" / "agents" / f"{name}.md").is_file():
+                roundtrip_problems.append(
+                    f"uninstall removed other pack's agent: .opencode/agents/{name}.md"
+                )
+        if roundtrip_problems:
+            for problem in roundtrip_problems:
+                failures.append(f"Installed payload: {problem}")
+            detail = "; ".join(roundtrip_problems)
+            print(f"  FAIL: {len(roundtrip_problems)} uninstall round-trip issue(s):")
+            for problem in roundtrip_problems:
+                print(f"    └─ {problem}")
+            return False, detail
+
+        detail = (
+            f"{len(companion_agents)} companion + {len(course_agents)} course agents, "
+            f"{lib_count} lib files, entrypoints registered, registry ownership matches; "
+            "uninstall round-trip preserved sentinels and the other pack"
+        )
+        print(f"  PASS: {detail}")
+        return True, detail
+    except Exception as exc:  # never crash the whole gate
+        detail = f"exception: {exc}"
+        failures.append(f"Installed payload: {detail}")
+        print(f"  FAIL: {detail}")
+        return False, detail
+    finally:
+        shutil.rmtree(work_root, ignore_errors=True)
+        shutil.rmtree(isolated_home, ignore_errors=True)
+
+
+def _companion_manifest_agents(repo_root: Path) -> list[str]:
+    return _manifest_agents(
+        repo_root / "packs" / "core" / "petfish-companion-skill" / "pack-manifest.json"
+    )
+
+
+def _runtime_lib_names(plugin_dir: Path) -> "set[str]":
+    names: set[str] = set()
+    lib_dir = plugin_dir / RUNTIME_LIB_SUBDIR
+    if not lib_dir.is_dir():
+        return names
+    for path in lib_dir.rglob("*"):
+        if not path.is_file() or _is_test_file(path.name):
+            continue
+        rel = path.relative_to(lib_dir)
+        if "v2" in rel.parts:
+            continue
+        names.add(rel.as_posix())
+    return names
+
+
+def check_companion_parity(repo_root=None) -> "tuple[bool, str]":
+    """10. Companion runtime parity across the three copies plus agent parity.
+
+    - ``governance.ts``, ``epistemic.ts`` and every non-test file under
+      ``lib/plugin/lib/`` must be byte-identical across ``lib/plugin/``,
+      ``.opencode/plugin/`` and the companion pack's ``.opencode/plugin/``
+      (``*.test.*`` and ``v2/`` excluded).
+    - Each agent in the companion manifest's ``agents`` must be byte-identical
+      between repo ``.opencode/agent/<name>.md`` (singular) and the pack copy
+      ``.opencode/agents/<name>.md`` (plural).
+    """
+    root = REPO_ROOT if repo_root is None else Path(repo_root)
+    print("[10/10] Checking companion plugin/agent parity (3 copies)...")
+
+    plugin_dirs = [
+        root / "lib" / "plugin",
+        root / ".opencode" / "plugin",
+        root / "packs" / "core" / "petfish-companion-skill" / ".opencode" / "plugin",
+    ]
+    lib_names: set[str] = set()
+    for plugin_dir in plugin_dirs:
+        lib_names |= _runtime_lib_names(plugin_dir)
+    rel_files = list(GOVERNANCE_ENTRYPOINTS) + [
+        f"lib/{name}" for name in sorted(lib_names)
+    ]
+    problems = check_tree_parity(plugin_dirs, rel_files)
+
+    manifest_path = (
+        root / "packs" / "core" / "petfish-companion-skill" / "pack-manifest.json"
+    )
+    try:
+        agents = _manifest_agents(manifest_path)
+    except (OSError, ValueError) as exc:
+        problems.append(f"companion manifest unreadable ({exc})")
+        agents = []
+    for name in agents:
+        dev_copy = root / ".opencode" / "agent" / f"{name}.md"
+        pack_copy = (
+            root / "packs" / "core" / "petfish-companion-skill"
+            / ".opencode" / "agents" / f"{name}.md"
+        )
+        if not dev_copy.is_file():
+            problems.append(f"agent {name}: missing repo copy .opencode/agent/{name}.md")
+        elif not pack_copy.is_file():
+            problems.append(
+                f"agent {name}: missing pack copy "
+                f"packs/core/petfish-companion-skill/.opencode/agents/{name}.md"
+            )
+        elif _sha256_file(dev_copy) != _sha256_file(pack_copy):
+            problems.append(
+                f"agent {name}: .opencode/agent/{name}.md is not byte-identical "
+                f"to packs/core/petfish-companion-skill/.opencode/agents/{name}.md"
+            )
+
+    if problems:
+        for problem in problems:
+            failures.append(f"Companion parity: {problem}")
+        detail = "; ".join(problems)
+        print(f"  FAIL: {len(problems)} issue(s):")
+        for problem in problems:
+            print(f"    └─ {problem}")
+        return False, detail
+
+    detail = (
+        f"{len(rel_files)} runtime file(s) identical across 3 plugin trees; "
+        f"{len(agents)} agent(s) match repo<->pack"
+    )
+    print(f"  PASS: {detail}")
+    return True, detail
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="pre_release_check.py",
+        description="Pre-release verification gate (must pass before gh release create).",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="Examples:\n"
+        "  uv run python scripts/pre_release_check.py\n"
+        "  uv run python scripts/pre_release_check.py --list-checks\n"
+        "  uv run python scripts/pre_release_check.py --check installed-payload\n",
+    )
+    parser.add_argument(
+        "--check",
+        action="append",
+        default=None,
+        metavar="NAME",
+        help="Run ONLY the named gate(s); repeatable. Use --list-checks for names.",
+    )
+    parser.add_argument(
+        "--list-checks",
+        action="store_true",
+        help="Print gate names and one-line descriptions, then exit.",
+    )
+    parser.add_argument(
+        "--tag",
+        default=None,
+        help="Accepted for compatibility; the latest git tag is auto-detected.",
+    )
+    return parser
+
+
+def _run_install_check():
+    tmpdir = check_install()
+    if tmpdir:
+        shutil.rmtree(tmpdir, ignore_errors=True)
+
+
+def _run_validators_check():
+    tmpdir = check_install()
+    if tmpdir:
+        check_validators_in_install(tmpdir)
+        shutil.rmtree(tmpdir, ignore_errors=True)
+
+
+# Ordered gate registry. `--check NAME` runs exactly the named entries.
+CHECKS = [
+    ("ci-green", "CI is green on master (requires gh/network)", check_ci_green),
+    ("install", "All packs install to a clean temp dir (network for market index)", _run_install_check),
+    ("installed-payload", "Real companion+course install: agents, lib, imports, config, registry, uninstall round-trip", check_installed_payload),
+    ("validators-in-install", "Contract validators pass in installed context", _run_validators_check),
+    ("market-refs", "Market index refs point to the latest tag (network)", check_market_refs),
+    ("agents-rules-sync", "agents-rules copies in sync (repo root vs pack dirs)", check_agents_rules_sync),
+    ("pack-version-drift", "Pack content drift requires a strictly greater semver bump", check_pack_version_drift),
+    ("plugin-contracts", "Plugin hooks mutate, never rebind output", check_plugin_contracts),
+    ("topic-plugin-parity", "Topic plugin 3-copy parity + manifest channel", check_topic_plugin_parity),
+    ("companion-parity", "Governance/epistemic+lib 3-copy parity and dev<->pack agent parity", check_companion_parity),
+]
+
+
+def main(argv=None):
+    parser = build_parser()
+    args = parser.parse_args([] if argv is None else argv)
+
+    if args.list_checks:
+        for name, description, _func in CHECKS:
+            print(f"{name:<24} {description}")
+        sys.exit(0)
+
     print("=" * 60)
     print("PRE-RELEASE VERIFICATION GATE")
     print("=" * 60)
     print()
 
-    check_ci_green()
-    print()
-    tmpdir = check_install()
-    print()
-    if tmpdir:
-        check_validators_in_install(tmpdir)
-        shutil.rmtree(tmpdir, ignore_errors=True)
-    print()
-    check_market_refs()
-    print()
-    check_agents_rules_sync()
-    print()
-    check_pack_version_drift()
-    print()
-    check_plugin_contracts()
-    print()
-    check_topic_plugin_parity()
+    if args.check:
+        lookup = {name: func for name, _description, func in CHECKS}
+        unknown = [name for name in args.check if name not in lookup]
+        if unknown:
+            print(f"ERROR: unknown check(s): {', '.join(unknown)}", file=sys.stderr)
+            print("Use --list-checks to see valid names.", file=sys.stderr)
+            sys.exit(2)
+        for name in dict.fromkeys(args.check):
+            lookup[name]()
+            print()
+    else:
+        check_ci_green()
+        print()
+        tmpdir = check_install()
+        print()
+        check_installed_payload()
+        print()
+        if tmpdir:
+            check_validators_in_install(tmpdir)
+            shutil.rmtree(tmpdir, ignore_errors=True)
+        print()
+        check_market_refs()
+        print()
+        check_agents_rules_sync()
+        print()
+        check_pack_version_drift()
+        print()
+        check_plugin_contracts()
+        print()
+        check_topic_plugin_parity()
+        print()
+        check_companion_parity()
 
     print()
     print("=" * 60)
     if failures:
         print(f"RESULT: BLOCKED — {len(failures)} issue(s):")
-        for f in failures:
-            print(f"  ✗ {f}")
+        for failure in failures:
+            print(f"  ✗ {failure}")
         print("\nFix ALL issues before running: gh release create")
         sys.exit(1)
     else:
@@ -425,4 +1109,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    main(sys.argv[1:])

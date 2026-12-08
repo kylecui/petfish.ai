@@ -237,3 +237,121 @@ Run tests:
 ```bash
 uv run pytest tests/test_companion_gateway.py -v
 ```
+
+## Native Agents
+
+The `companion` pack (1.13.0) ships 11 native OpenCode agents as flat `.md` files under `.opencode/agents/`.
+
+- **Primary-capable orchestrators**: `sisyphus` (default full-cycle orchestrator) and `atlas` (fleet orchestrator for parallel work).
+- **Subagents**: `oracle`, `metis`, `momus`, `prometheus`, `explore`, `librarian`, `sisyphus-junior`, `multimodal-looker`, `hephaestus`.
+- The seven consultant/observer subagents (`oracle`, `metis`, `momus`, `prometheus`, `explore`, `librarian`, `multimodal-looker`) deny `edit`, `write`, and `patch`.
+
+The shipped files are portable: no model pins (each inherits the session model) and no machine-specific paths. To pin a model per agent, set it in the **project** `opencode.json` under the singular top-level `agent` key:
+
+```json
+{
+  "agent": {
+    "sisyphus": { "model": "provider/model-id" }
+  }
+}
+```
+
+The installer never writes `default_agent`. To start every session with the sisyphus persona, add `"default_agent": "sisyphus"` to the project `opencode.json`, or run `uv run scripts/env_switch.py switch --stack native`, which sets it (and requires all 11 agent files to be present).
+
+## Governance Plugin (Orchestrator Guard)
+
+The governance plugin (`governance.ts`) is enabled by default. It scopes **only** orchestrator agents — by default `sisyphus` and `atlas`, configurable via `orchestrator_agents` in `.opencode/project-mode.yaml`. For those agents it:
+
+- blocks direct edits/writes outside the meta paths `.sisyphus/`, `.petfish/`, and `.opencode/`;
+- limits direct `read`/`grep`/`glob` (and `ls`) to `max_orchestrator_reads` per user turn (default `4`);
+- blocks mutating shell commands (for example `git commit`, `git merge`, `rm`), while read-only shell such as `git merge-base` stays allowed.
+
+The mode is `orchestrator_guard: strict | warn | off` in `.opencode/project-mode.yaml` (default `strict`). Exit hatch: `uv run scripts/env_switch.py switch --guard off` (or `--profile solo`, which disables both the guard and the epistemic plugin). When the guard blocks an action it directs the orchestrator to delegate through `task()` instead of working around it.
+
+## Epistemic Plugin
+
+The epistemic plugin (`epistemic.ts`) is opt-in and ships disabled. Enable it in `.opencode/project-mode.yaml`:
+
+```yaml
+epistemic:
+  enabled: true          # default false
+  enforce_reset: false   # default false
+  mcp_url: http://127.0.0.1:8787/mcp/epistemic
+  mcp_timeout_ms: 1500
+```
+
+It adds V1 provenance tagging, thrashing escalation, and guarded context reset. Every live-message mutation fails closed to the unmodified message stream. When `enforce_reset` is true, a proven thrashing event requires a reset instead of only warning. Toggle with `uv run scripts/env_switch.py switch --epistemic on|off`.
+
+## Permissions on OpenCode 1.18.x
+
+This permission model is specific to OpenCode **1.18.x**.
+
+- Agent frontmatter `permission:` — a **singular** object map — is honored. The seven consultant/observer agents declare `permission: { edit: deny, write: deny, patch: deny }`.
+- External-directory grants belong in the **project** config under `agent.<id>.permission.external_directory`, an object map of path → `allow`:
+
+```json
+{
+  "agent": {
+    "sisyphus": {
+      "permission": {
+        "external_directory": { "/absolute/path/*": "allow" }
+      }
+    }
+  }
+}
+```
+
+**Known pitfall (OpenCode 1.18.x)**:
+
+- The V2-documented `permissions:` (plural) rule-list key is parsed but **inert** in agent files. Rules written that way silently do nothing.
+- The plural `agents` config key is rejected.
+
+Use `permission` (singular) in frontmatter and `agent` (singular) in project config. `uv run scripts/env_switch.py verify` flags an inert plural `permissions:` key.
+
+## Environment Tooling
+
+Three stdlib scripts manage the governance environment. All run from the project root and never print provider credentials.
+
+### `scripts/env_switch.py`
+
+Inspect, switch, verify, and roll back the environment. Subcommands: `status`, `switch`, `verify`, `rollback`.
+
+```bash
+uv run scripts/env_switch.py status [--json]
+uv run scripts/env_switch.py switch [--form {gateway,direct}] [--guard {strict,warn,off}] \
+    [--depth {urgent,balanced,thorough}] [--rigor {on,off}] [--epistemic {on,off}] \
+    [--runtime {auto,v1,v2}] [--stack {native,omo}] [--default-agent NAME] \
+    [--profile {daily,research,paper,solo,native}] [--dry-run] [--json]
+uv run scripts/env_switch.py verify [--allow-legacy] [--quick] [--json]
+uv run scripts/env_switch.py rollback [--target {all,opencode.json,project-mode.yaml}] [--json]
+```
+
+`switch` backs up before writing and records changes in `.petfish/backups/switch-manifest.json`. Profiles: `daily` (direct providers, strict guard, epistemic off), `research` (gateway, strict guard, balanced, epistemic on), `paper` (gateway, strict guard, thorough + rigor, epistemic enforce), `solo` (guard and epistemic off), `native` (native stack, direct providers, sisyphus default). Explicit flags override profile presets. `verify --quick` skips the subprocess-heavy effective-permissions check.
+
+### `scripts/verify_container.py`
+
+Run the test suite (or any command) inside a Linux container, so a green result means "passed on Linux", not just on the developer's host.
+
+```bash
+uv run python scripts/verify_container.py [--runner {auto,docker,host}] [--build] [--no-build] [--stream] [-- <command...>]
+```
+
+- Default command: `python -m pytest tests/ -q` in the Docker runner.
+- `--runner auto` (default) uses Docker only if `docker version` and `docker compose version` both succeed; otherwise it prints exactly one `WARN` and falls back to the host runner.
+- `--runner docker` never falls back — it exits `3` when Docker is unavailable.
+- `--runner host` runs the same command on the local host.
+
+### `scripts/prompt_evolution.py`
+
+Gated, auditable Prompt CI for `.opencode/agent/*.md` prompts. Subcommands: `collect`, `propose`, `validate`, `apply`, `rollback`, `status`.
+
+```bash
+uv run scripts/prompt_evolution.py collect [--traces-dir TRACES_DIR] [--gateway-dir GATEWAY_DIR] [--loop-ledger LOOP_LEDGER] [--window-days WINDOW_DAYS] [--json]
+uv run scripts/prompt_evolution.py propose --agent AGENT --evidence EVIDENCE [--json]
+uv run scripts/prompt_evolution.py validate --proposal PROPOSAL [--timeout TIMEOUT] [--json]
+uv run scripts/prompt_evolution.py apply --proposal PROPOSAL [--yes] [--json]
+uv run scripts/prompt_evolution.py rollback --agent AGENT [--json]
+uv run scripts/prompt_evolution.py status [--json]
+```
+
+`collect` reads epistemic traces from `$PETFISH_EPISTEMIC_DIR/traces` (default: the sibling `epistemic-harness` checkout). `apply` is a dry run unless `--yes` is given; a validated low/medium-risk proposal replaces the prompt atomically, while high-risk proposals always route to pending-review even with `--yes`. Writes stay under `.petfish/prompt-evolution/` except the explicit `apply`/`rollback` targets. `collect` defaults: `--window-days 30`, `--gateway-dir .petfish/gateway`, `--loop-ledger .pi/loop_ledger.jsonl`.

@@ -1,0 +1,47 @@
+{
+  "version": "1.0.0",
+  "strata": [
+    {
+      "id": "L1",
+      "name": "Hard contracts",
+      "semantics": "System and charter text, plus AST or interface contracts that constrain execution.",
+      "sources": ["system message", "charter", "AST contract", "interface contract"],
+      "default_disposition": "keep"
+    },
+    {
+      "id": "L2",
+      "name": "Verified tool observations",
+      "semantics": "Observed tool results, read-only file snapshots, and test output. Tool results are never discarded.",
+      "sources": ["tool result", "read-only file snapshot", "test output"],
+      "default_disposition": "keep"
+    },
+    {
+      "id": "L3",
+      "name": "Unverified model hypotheses",
+      "semantics": "Assistant reasoning text, proposed actions, and failed patch attempts that have not been promoted.",
+      "sources": ["assistant text", "tool invocation", "failed patch attempt"],
+      "default_disposition": "drop-eligible"
+    },
+    {
+      "id": "L4",
+      "name": "User and task constraints",
+      "semantics": "User messages, issue text, and task-supplied requirements or boundaries.",
+      "sources": ["user message", "issue text", "task constraint"],
+      "default_disposition": "keep"
+    },
+    {
+      "id": "L5",
+      "name": "Compound claims",
+      "semantics": "Claims compounded across strata. Membership requires explicit promotion and is never inferred by the local classifier.",
+      "sources": ["explicit local L5 marker", "remote MCP query_l5 result"],
+      "default_disposition": "drop-eligible"
+    }
+  ],
+  "promotion": {
+    "L5": {
+      "explicit_only": true,
+      "local_marker": "stratum: L5",
+      "remote_mcp_tool": "query_l5"
+    }
+  }
+}

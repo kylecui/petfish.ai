@@ -1,0 +1,19 @@
+# petfish project mode (managed scalar fields; comments are preserved on edits)
+depth: balanced
+rigor: false
+orchestrator_guard: strict
+max_orchestrator_reads: 4
+orchestrator_agents:
+  - sisyphus
+  - atlas
+thrashing:
+  theta_f: 2
+  theta_d: 3
+  theta_r: 0.35
+  warmup_turns: 2
+  max_resets: 3
+epistemic:
+  enabled: false
+  enforce_reset: false
+  mcp_url: http://127.0.0.1:8787/mcp/epistemic
+  mcp_timeout_ms: 1500

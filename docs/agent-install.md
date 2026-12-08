@@ -123,6 +123,8 @@ Run this command and verify it succeeds.
 
 > **Note**: The install script automatically downloads from the **latest stable release**. No need to specify a version — you always get the latest verified build. The script includes automatic mirror fallback (`ghfast.top`, `ghproxy.com`) for China network environments.
 
+> **Companion 1.13.0 (unreleased)**: installing `companion` also delivers 11 native OpenCode agents (flat `.md` files under `.opencode/agents/`) and registers `governance.ts` (orchestrator guard, enabled by default) and `epistemic.ts` (opt-in, disabled by default). The installer does not set `default_agent`; to start sessions with the sisyphus persona, set `"default_agent": "sisyphus"` in the project `opencode.json` or run `uv run scripts/env_switch.py switch --stack native`. See [docs/companion-gateway.md](companion-gateway.md).
+
 ### 3b: Install the packs based on the user's choice from Step 2
 
 Install all selected packs in one command:

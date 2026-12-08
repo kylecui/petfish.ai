@@ -185,3 +185,84 @@ class TestAliasUniqueness:
             names.append(data.get("name", m.parent.name))
         dupes = [n for n in names if names.count(n) > 1]
         assert not dupes, f"Duplicate manifest names: {set(dupes)}"
+
+
+# ---------------------------------------------------------------------------
+# Agents (R3) — count parity, resolvable sources, no machine-specific paths
+# ---------------------------------------------------------------------------
+
+# Paths that betray a developer machine inside shipped agent payloads. Case-insensitive.
+MACHINE_PATH_PATTERNS = [
+    r"C:/Users/",
+    r"C:\\Users\\",
+    r"D:/MyWorkSpaces",
+    r"D:\\MyWorkSpaces",
+    r"\.config/opencode",
+    r"\.local/share/opencode",
+    r"\.config\\opencode",
+]
+
+
+def _agent_name(entry) -> str:
+    return entry.get("name", "") if isinstance(entry, dict) else entry
+
+
+def _agents_dir_for(manifest_path: Path) -> Path:
+    return manifest_path.parent / ".opencode" / "agents"
+
+
+class TestAgentManifest:
+    def test_agent_count_matches(self, manifest_path):
+        data = _load(manifest_path)
+        if "agents" not in data or "agent_count" not in data:
+            return
+        assert data["agent_count"] == len(data["agents"]), (
+            f"{manifest_path.parent.name}: agent_count {data['agent_count']} "
+            f"!= len(agents) {len(data['agents'])}"
+        )
+
+    def test_every_declared_agent_resolves_to_exactly_one_form(self, manifest_path):
+        data = _load(manifest_path)
+        agents = data.get("agents") or []
+        if not agents:
+            return
+        agents_dir = _agents_dir_for(manifest_path)
+        problems = []
+        for entry in agents:
+            name = _agent_name(entry)
+            if not name:
+                problems.append(f"{manifest_path.parent.name}: empty agent declaration: {entry!r}")
+                continue
+            dir_form = agents_dir / name
+            flat_form = agents_dir / f"{name}.md"
+            has_dir = dir_form.is_dir()
+            has_flat = flat_form.is_file()
+            if has_dir and has_flat:
+                problems.append(
+                    f"{manifest_path.parent.name}: agent '{name}' exists as BOTH "
+                    f"directory and flat file"
+                )
+            elif not has_dir and not has_flat:
+                problems.append(
+                    f"{manifest_path.parent.name}: agent '{name}' has NO source "
+                    f"(neither {name}/ nor {name}.md under .opencode/agents)"
+                )
+        assert not problems, "\n".join(problems)
+
+    def test_shipped_agent_files_have_no_machine_specific_paths(self, manifest_path):
+        agents_dir = _agents_dir_for(manifest_path)
+        if not agents_dir.is_dir():
+            return
+        flagged = []
+        for md in sorted(agents_dir.rglob("*.md")):
+            text = md.read_text(encoding="utf-8", errors="replace")
+            for pattern in MACHINE_PATH_PATTERNS:
+                if re.search(pattern, text, re.IGNORECASE):
+                    flagged.append(
+                        f"{manifest_path.parent.name}: "
+                        f"{md.relative_to(manifest_path.parent).as_posix()} "
+                        f"matches /{pattern}/"
+                    )
+        assert not flagged, "machine-specific absolute paths in shipped agents:\n" + "\n".join(
+            flagged
+        )

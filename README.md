@@ -95,6 +95,8 @@ fish-market  — Search across external sources (鱼市)
 | `fish-brain` | Orchestration, sensing, and routing | `catalog_query.py`, `check_installed.py`, `detect_platform.py` |
 | `fish-market` | Search across external sources | `marketplace_search.py` |
 
+> The `companion` pack (1.13.0) also ships 11 native OpenCode agents (flat `.md` files under `.opencode/agents/`) and registers three plugin entrypoints: `companion-gateway.ts` (Gateway), `governance.ts` (orchestrator guard, enabled by default), and `epistemic.ts` (opt-in, disabled by default). See [docs/companion-gateway.md](docs/companion-gateway.md).
+
 ### 9 Toolchain Skills (`toolchain` pack)
 ```text
 Skill Lifecycle Pipeline
@@ -122,7 +124,7 @@ mine → author → lint → audit → gate → publish → optimize → eval
 | Alias | Purpose | Scale |
 |---|---|---|
 | `init` | Project initializer and `/initproject` wizard | Global default |
-| `companion` | Companion Gateway, `/petfish`, and 2 core skills (fish-brain, fish-market) | Global default |
+| `companion` | Companion Gateway, `/petfish`, 2 core skills (fish-brain, fish-market), 11 native agents, and governance/epistemic plugins | Global default |
 | `petfish` | Writing style and rewrite guidance — 3 skills: `petfish-style-rewriter`, `de-ai-detector`, `style-extractor` | Global default |
 | `toolchain` | Skill lifecycle pipeline — 9 skills for authoring, linting, auditing, publishing, and market distribution | Global default |
 
@@ -368,6 +370,10 @@ petfish.ai/
 ---
 
 ## Version History
+
+### Unreleased — Companion 1.13.0 (governance + epistemic + native agents)
+
+- **Companion 1.13.0 (unreleased)**: The `companion` pack now ships the governance plugin (default enabled), the epistemic plugin (default disabled), and 11 native OpenCode agents installed as flat `.md` files under `.opencode/agents/` — `sisyphus` and `atlas` are primary-capable; `oracle`, `metis`, `momus`, `prometheus`, `explore`, `librarian`, `sisyphus-junior`, `multimodal-looker`, `hephaestus` are subagents. Agent files are portable (no model pins, no machine-specific paths); bind a model per agent in the project `opencode.json` under `agent.<id>.model`, and set `default_agent` yourself — the installer never does. Adds the orchestrator guard (direct writes blocked outside `.sisyphus/`/`.petfish/`/`.opencode/`, a 4-read budget, and mutating-shell blocking for `sisyphus`/`atlas`), the opt-in epistemic loop, permission-model guidance for OpenCode 1.18.x (the plural `permissions:` key is inert), and the `env_switch.py` / `verify_container.py` / `prompt_evolution.py` tooling. See [docs/companion-gateway.md](docs/companion-gateway.md).
 
 ### v3.7 — Code Review Annotate
 

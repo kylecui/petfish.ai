@@ -229,3 +229,121 @@ uv run python .opencode/skills/fish-trail/mcp/context-state/server.py
 ```bash
 uv run pytest tests/test_companion_gateway.py -v
 ```
+
+## 原生Agents
+
+`companion` pack（1.13.0）随包分发11个原生OpenCode agent，以扁平`.md`文件安装到`.opencode/agents/`下。
+
+- **可作主Agent的编排者**：`sisyphus`（默认全周期编排者）与`atlas`（并行任务编排者）。
+- **子Agent**：`oracle`、`metis`、`momus`、`prometheus`、`explore`、`librarian`、`sisyphus-junior`、`multimodal-looker`、`hephaestus`。
+- 7个顾问/观察类子Agent（`oracle`、`metis`、`momus`、`prometheus`、`explore`、`librarian`、`multimodal-looker`）拒绝`edit`、`write`、`patch`。
+
+随包文件是可移植的：不锁定模型（每个agent继承会话模型），不含机器特定路径。要为某个agent绑定模型，在**项目**`opencode.json`的单数顶层`agent`键下设置：
+
+```json
+{
+  "agent": {
+    "sisyphus": { "model": "provider/model-id" }
+  }
+}
+```
+
+安装器从不写入`default_agent`。要让每次会话都以sisyphus人设启动，在项目`opencode.json`里加`"default_agent": "sisyphus"`，或运行`uv run scripts/env_switch.py switch --stack native`替你设置（要求11个agent文件齐备）。
+
+## 治理插件（编排守卫）
+
+治理插件（`governance.ts`）默认启用。它只约束**编排类**agent——默认`sisyphus`与`atlas`，通过`.opencode/project-mode.yaml`的`orchestrator_agents`配置。对被约束的agent：
+
+- 阻断对`.sisyphus/`、`.petfish/`、`.opencode/`之外路径的直接编辑/写入；
+- 每用户轮次把直接`read`/`grep`/`glob`（含`ls`）限制为`max_orchestrator_reads`次（默认`4`）；
+- 阻断可变shell命令（如`git commit`、`git merge`、`rm`），只读shell（如`git merge-base`）放行。
+
+模式为`.opencode/project-mode.yaml`中的`orchestrator_guard: strict | warn | off`（默认`strict`）。退出通道：`uv run scripts/env_switch.py switch --guard off`（或`--profile solo`，同时关闭守卫与认知插件）。守卫拦截时会提示编排者通过`task()`委派，而不是绕过。
+
+## 认知插件（Epistemic）
+
+认知插件（`epistemic.ts`）为可选，默认关闭。在`.opencode/project-mode.yaml`中启用：
+
+```yaml
+epistemic:
+  enabled: true          # 默认 false
+  enforce_reset: false   # 默认 false
+  mcp_url: http://127.0.0.1:8787/mcp/epistemic
+  mcp_timeout_ms: 1500
+```
+
+它加入V1来源标记、thrashing升级与受控上下文重置。任何实况消息变更失败时一律回退到未修改的消息流。`enforce_reset`为true时，已证实的thrashing事件要求重置而非仅告警。用`uv run scripts/env_switch.py switch --epistemic on|off`开关。
+
+## OpenCode 1.18.x权限模型
+
+本节权限模型仅适用于OpenCode **1.18.x**。
+
+- Agent frontmatter的`permission:`（**单数**对象映射）生效。7个顾问/观察类agent声明`permission: { edit: deny, write: deny, patch: deny }`。
+- 外部目录授权应写在**项目**配置的`agent.<id>.permission.external_directory`下，即path → `allow`的对象映射：
+
+```json
+{
+  "agent": {
+    "sisyphus": {
+      "permission": {
+        "external_directory": { "/absolute/path/*": "allow" }
+      }
+    }
+  }
+}
+```
+
+**已知陷阱（OpenCode 1.18.x）**：
+
+- V2文档中的`permissions:`（复数）规则列表键在agent文件里会被解析但**无效**（inert）。这样写的规则静默不生效。
+- 复数`agents`配置键会被拒绝。
+
+frontmatter用`permission`（单数），项目配置用`agent`（单数）。`uv run scripts/env_switch.py verify`会标出无效的复数`permissions:`键。
+
+## 环境工具
+
+三个标准库脚本管理治理环境。均在项目根目录运行，且从不打印provider凭据。
+
+### `scripts/env_switch.py`
+
+查看、切换、验证与回滚环境。子命令：`status`、`switch`、`verify`、`rollback`。
+
+```bash
+uv run scripts/env_switch.py status [--json]
+uv run scripts/env_switch.py switch [--form {gateway,direct}] [--guard {strict,warn,off}] \
+    [--depth {urgent,balanced,thorough}] [--rigor {on,off}] [--epistemic {on,off}] \
+    [--runtime {auto,v1,v2}] [--stack {native,omo}] [--default-agent NAME] \
+    [--profile {daily,research,paper,solo,native}] [--dry-run] [--json]
+uv run scripts/env_switch.py verify [--allow-legacy] [--quick] [--json]
+uv run scripts/env_switch.py rollback [--target {all,opencode.json,project-mode.yaml}] [--json]
+```
+
+`switch`写前先备份，并把变更记录到`.petfish/backups/switch-manifest.json`。Profile：`daily`（直连provider、strict守卫、认知关闭）、`research`（gateway、strict守卫、balanced、认知开启）、`paper`（gateway、strict守卫、thorough+rigor、认知enforce）、`solo`（守卫与认知均关闭）、`native`（原生栈、直连provider、sisyphus默认）。显式flag覆盖profile预设。`verify --quick`跳过耗时的effective-permissions子进程检查。
+
+### `scripts/verify_container.py`
+
+在Linux容器内跑测试套件（或任意命令），所以绿灯意味着"在Linux上通过"，而不只是"在开发者机器上通过"。
+
+```bash
+uv run python scripts/verify_container.py [--runner {auto,docker,host}] [--build] [--no-build] [--stream] [-- <command...>]
+```
+
+- 默认命令：Docker runner中执行`python -m pytest tests/ -q`。
+- `--runner auto`（默认）仅当`docker version`与`docker compose version`都成功时才用Docker；否则打印恰好一行`WARN`并回退到host runner。
+- `--runner docker`不回退——Docker不可用时退出码为`3`。
+- `--runner host`在本地主机运行同一命令。
+
+### `scripts/prompt_evolution.py`
+
+面向`.opencode/agent/*.md`提示词的门禁式、可审计Prompt CI。子命令：`collect`、`propose`、`validate`、`apply`、`rollback`、`status`。
+
+```bash
+uv run scripts/prompt_evolution.py collect [--traces-dir TRACES_DIR] [--gateway-dir GATEWAY_DIR] [--loop-ledger LOOP_LEDGER] [--window-days WINDOW_DAYS] [--json]
+uv run scripts/prompt_evolution.py propose --agent AGENT --evidence EVIDENCE [--json]
+uv run scripts/prompt_evolution.py validate --proposal PROPOSAL [--timeout TIMEOUT] [--json]
+uv run scripts/prompt_evolution.py apply --proposal PROPOSAL [--yes] [--json]
+uv run scripts/prompt_evolution.py rollback --agent AGENT [--json]
+uv run scripts/prompt_evolution.py status [--json]
+```
+
+`collect`从`$PETFISH_EPISTEMIC_DIR/traces`读取epistemic traces（默认用同级`epistemic-harness`检出目录）。`apply`不带`--yes`时是dry-run；校验通过的低/中风险提案原子替换提示词，高风险提案即使带`--yes`也一律转入pending-review。除显式`apply`/`rollback`目标外，写入都留在`.petfish/prompt-evolution/`下。`collect`默认：`--window-days 30`、`--gateway-dir .petfish/gateway`、`--loop-ledger .pi/loop_ledger.jsonl`。
