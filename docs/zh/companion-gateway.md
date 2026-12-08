@@ -248,7 +248,17 @@ uv run pytest tests/test_companion_gateway.py -v
 }
 ```
 
-安装器从不写入`default_agent`。要让每次会话都以sisyphus人设启动，在项目`opencode.json`里加`"default_agent": "sisyphus"`，或运行`uv run scripts/env_switch.py switch --stack native`替你设置（要求11个agent文件齐备）。
+安装器从不写入`default_agent`。要让每次会话都以sisyphus人设启动，在workspace的`opencode.json`里加`"default_agent": "sisyphus"`（或加到用户级`~/.config/opencode/opencode.json`以作用于所有工作区）。
+
+## 在其他工作区使用运行时（Using the runtime in another workspace）
+
+- **按工作区** —— 用显式目标运行安装器：
+  ```bash
+  uv run <path to install.py> --pack companion --target <workspace>
+  ```
+  目标目录必须已存在。安装器会把插件条目合并进已有的`opencode.json`，也从不设置`default_agent`。agent文件、manifest注册的插件入口及其`lib/`资源在不带`--force`时不会被覆盖，而升级到更新版本的pack会自动应用`--force`；MCP服务器目录和legacy `system-prompt-rules.ts`入口在每次安装时都会重新部署。
+- **用户级，手动**（安装器不自动完成）—— 把11个agent文件复制到`~/.config/opencode/agents/`，把`governance.ts`、`epistemic.ts`、`companion-gateway.ts`和整个`lib/`目录复制到`~/.config/opencode/plugin/`，在`~/.config/opencode/opencode.json`的`plugin`下用绝对路径注册它们，并在那里设置`default_agent`。`lib/`必须与入口文件相邻，否则治理插件无法初始化。此方式已在Windows（隔离profile）和Linux上用OpenCode 1.18.3验证。
+- **注意** —— 如果某工作区已存在不同的`.opencode/plugin/lib/policy.ts`，安装器会原样保留，治理插件将无法初始化。删除该文件或用`--force`重装。
 
 ## 治理插件（编排守卫）
 
@@ -258,7 +268,32 @@ uv run pytest tests/test_companion_gateway.py -v
 - 每用户轮次把直接`read`/`grep`/`glob`（含`ls`）限制为`max_orchestrator_reads`次（默认`4`）；
 - 阻断可变shell命令（如`git commit`、`git merge`、`rm`），只读shell（如`git merge-base`）放行。
 
-模式为`.opencode/project-mode.yaml`中的`orchestrator_guard: strict | warn | off`（默认`strict`）。退出通道：`uv run scripts/env_switch.py switch --guard off`（或`--profile solo`，同时关闭守卫与认知插件）。守卫拦截时会提示编排者通过`task()`委派，而不是绕过。
+守卫模式由`.opencode/project-mode.yaml`中的`orchestrator_guard`键控制——`strict`、`warn`或`off`（文件不存在时默认`strict`）。要在运行时关闭守卫，在`.opencode/project-mode.yaml`中设`orchestrator_guard: off`。要完全停用治理插件，在`opencode.json`中把它`plugin`元组的`enabled`选项设为`false`：当`options.enabled === false`时插件立即返回。守卫拦截时会提示编排者通过`task()`委派，而不是绕过。
+
+`.opencode/project-mode.yaml`不存在时，`governance.ts`使用`lib/config.ts`中的以下内置默认值：
+
+```ts
+export const DEFAULT_PROJECT_CONFIG = {
+  depth: "balanced",
+  rigor: false,
+  orchestrator_guard: "strict",
+  max_orchestrator_reads: 4,
+  orchestrator_agents: ["sisyphus", "atlas"],
+  thrashing: {
+    theta_f: 2,
+    theta_d: 3,
+    theta_r: 0.35,
+    warmup_turns: 2,
+    max_resets: 3,
+  },
+  epistemic: {
+    enabled: false,
+    enforce_reset: false,
+    mcp_url: "http://127.0.0.1:8787/mcp/epistemic",
+    mcp_timeout_ms: 1500,
+  },
+}
+```
 
 ## 认知插件（Epistemic）
 
@@ -272,7 +307,7 @@ epistemic:
   mcp_timeout_ms: 1500
 ```
 
-它加入V1来源标记、thrashing升级与受控上下文重置。任何实况消息变更失败时一律回退到未修改的消息流。`enforce_reset`为true时，已证实的thrashing事件要求重置而非仅告警。用`uv run scripts/env_switch.py switch --epistemic on|off`开关。
+它加入V1来源标记、thrashing升级与受控上下文重置。任何实况消息变更失败时一律回退到未修改的消息流。`enforce_reset`为true时，已证实的thrashing事件要求重置而非仅告警。该插件仅由`.opencode/project-mode.yaml`中的`epistemic.enabled`（默认`false`）控制：`epistemic.ts`在启动时读取该配置文件，当其不为`true`时立即返回。它从不读取其`plugin`元组上的选项，因此在`opencode.json`里设置`epistemic.ts`选项没有效果——应改为修改`.opencode/project-mode.yaml`中的`epistemic.enabled`。
 
 ## OpenCode 1.18.x权限模型
 
@@ -298,11 +333,11 @@ epistemic:
 - V2文档中的`permissions:`（复数）规则列表键在agent文件里会被解析但**无效**（inert）。这样写的规则静默不生效。
 - 复数`agents`配置键会被拒绝。
 
-frontmatter用`permission`（单数），项目配置用`agent`（单数）。`uv run scripts/env_switch.py verify`会标出无效的复数`permissions:`键。
+frontmatter用`permission`（单数），项目配置用`agent`（单数）。PEtFiSh开发仓库的`scripts/env_switch.py verify`（开发工具，不随任何pack安装）会标出无效的复数`permissions:`键。
 
-## 环境工具
+## 开发仓库工具（不随包分发）
 
-三个标准库脚本管理治理环境。均在项目根目录运行，且从不打印provider凭据。
+下面三个标准库脚本只存在于PEtFiSh**开发仓库**，不随任何pack安装。它们在开发仓库根目录运行，且从不打印provider凭据。
 
 ### `scripts/env_switch.py`
 

@@ -1358,7 +1358,14 @@ def _generate_skill_index(skills_dir: Path, target: Path, registry: dict | None 
             spec = importlib.util.spec_from_file_location("petfish_catalog_query", catalog_path)
             if spec and spec.loader:
                 mod = importlib.util.module_from_spec(spec)
-                spec.loader.exec_module(mod)
+                # Importing a module that lives under the install target must not
+                # leave a __pycache__/*.pyc artifact behind in the user workspace.
+                prev_write_bytecode = sys.dont_write_bytecode
+                sys.dont_write_bytecode = True
+                try:
+                    spec.loader.exec_module(mod)
+                finally:
+                    sys.dont_write_bytecode = prev_write_bytecode
                 alias_map = getattr(mod, "ALIAS_MAP", {}) or {}
                 for alias, keywords in (getattr(mod, "TRIGGERS", {}) or {}).items():
                     domains[alias] = {
@@ -1403,6 +1410,42 @@ def _generate_skill_index(skills_dir: Path, target: Path, registry: dict | None 
 # ---------------------------------------------------------------------------
 # File copy operations
 # ---------------------------------------------------------------------------
+# Directory names that must never be copied from a pack payload into a user
+# workspace: developer build artifacts and tool caches that leak from a cloned
+# development tree but have nothing to do with a shipped pack.
+COPY_IGNORE_DIRS = frozenset(
+    {"__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache"}
+)
+# Compiled bytecode suffixes that must never be copied.
+COPY_IGNORE_SUFFIXES = (".pyc", ".pyo")
+
+
+def _should_skip_copy(path: Path) -> bool:
+    """Return True for development junk that must not reach a user workspace.
+
+    Skips the cache directories in ``COPY_IGNORE_DIRS``, any ``.pyc``/``.pyo``
+    file, and the ``.petfish/cache`` directory wherever it occurs (all other
+    ``.petfish`` content is still copied). ``path`` may be absolute or relative;
+    only its components are inspected, so detection works even when ``.petfish``
+    is itself the root of the tree being copied.
+    """
+    parts = Path(path).parts
+    if any(part in COPY_IGNORE_DIRS for part in parts):
+        return True
+    if Path(path).suffix.lower() in COPY_IGNORE_SUFFIXES:
+        return True
+    for idx in range(len(parts) - 1):
+        if parts[idx] == ".petfish" and parts[idx + 1] == "cache":
+            return True
+    return False
+
+
+def _copy_ignore(directory, names):
+    """``shutil.copytree`` ignore callback: drop developer junk from a copy."""
+    directory = Path(directory)
+    return {name for name in names if _should_skip_copy(directory / name)}
+
+
 def copy_skill(src_dir: Path, dest_dir: Path, force: bool) -> bool:
     """Copy a single skill directory. Returns True if copied."""
     if dest_dir.exists() and not force:
@@ -1410,7 +1453,9 @@ def copy_skill(src_dir: Path, dest_dir: Path, force: bool) -> bool:
     if not src_dir.is_dir():
         return False
     try:
-        shutil.copytree(src_dir, dest_dir, dirs_exist_ok=True)
+        shutil.copytree(
+            src_dir, dest_dir, dirs_exist_ok=True, ignore=_copy_ignore
+        )
         return True
     except OSError:
         return False
@@ -1843,6 +1888,8 @@ def copy_plugin_assets(
         if not src.is_file():
             continue
         rel = src.relative_to(src_lib)
+        if _should_skip_copy(src):
+            continue
         if exclude_v2 and "v2" in rel.parts:
             continue
         if _is_plugin_test_file(src.name):
@@ -2187,16 +2234,20 @@ def deploy_mcp_servers(pack_opencode: Path, target: Path):
     dst_mcp.mkdir(parents=True, exist_ok=True)
     for mcp_dir in src_mcp.iterdir():
         if mcp_dir.is_dir():
+            if _should_skip_copy(mcp_dir):
+                continue
             target_dir = dst_mcp / mcp_dir.name
             target_dir.mkdir(parents=True, exist_ok=True)
             for item in mcp_dir.iterdir():
+                if _should_skip_copy(item):
+                    continue
                 if item.is_file():
                     shutil.copy2(item, target_dir / item.name)
                 elif item.is_dir():
                     dst_sub = target_dir / item.name
                     if dst_sub.is_dir():
                         shutil.rmtree(dst_sub)
-                    shutil.copytree(item, dst_sub)
+                    shutil.copytree(item, dst_sub, ignore=_copy_ignore)
             log_success(f".opencode/mcp/{mcp_dir.name}/")
 
 
@@ -3106,6 +3157,8 @@ def install_claude_hooks(pack_dir: Path, target: Path, force: bool):
     target_hooks.mkdir(parents=True, exist_ok=True)
 
     for hook_file in src_hooks.iterdir():
+        if _should_skip_copy(hook_file):
+            continue
         if not hook_file.is_file():
             continue
         dst_hook = target_hooks / hook_file.name

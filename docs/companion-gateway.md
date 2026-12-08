@@ -256,7 +256,17 @@ The shipped files are portable: no model pins (each inherits the session model) 
 }
 ```
 
-The installer never writes `default_agent`. To start every session with the sisyphus persona, add `"default_agent": "sisyphus"` to the project `opencode.json`, or run `uv run scripts/env_switch.py switch --stack native`, which sets it (and requires all 11 agent files to be present).
+The installer never writes `default_agent`. To start every session with the sisyphus persona, add `"default_agent": "sisyphus"` to the workspace's `opencode.json` (or to the user-level `~/.config/opencode/opencode.json` to apply to every workspace).
+
+## Using the runtime in another workspace
+
+- **Per workspace** — run the installer with an explicit target:
+  ```bash
+  uv run <path to install.py> --pack companion --target <workspace>
+  ```
+  The target directory must already exist. The installer merges its plugin entries into an existing `opencode.json` and never sets `default_agent`. Agent files, the manifest-registered plugin entrypoints and their `lib/` assets are not overwritten without `--force`, and an upgrade to a newer pack version applies `--force` automatically; MCP server directories and the legacy `system-prompt-rules.ts` entrypoint are re-deployed on every install.
+- **User-level, manual** (the installer does not automate it) — copy the 11 agent files to `~/.config/opencode/agents/`, copy `governance.ts`, `epistemic.ts`, `companion-gateway.ts` and the whole `lib/` directory to `~/.config/opencode/plugin/`, register them in `~/.config/opencode/opencode.json` under `plugin` with absolute paths, and set `default_agent` there. `lib/` must sit next to the entrypoints or the governance plugin does not initialise. This was verified with OpenCode 1.18.3 on Windows (isolated profile) and on Linux.
+- **Caution** — if a workspace already contains a different `.opencode/plugin/lib/policy.ts`, the installer leaves it in place and the governance plugin will not initialise. Remove that file or reinstall with `--force`.
 
 ## Governance Plugin (Orchestrator Guard)
 
@@ -266,7 +276,32 @@ The governance plugin (`governance.ts`) is enabled by default. It scopes **only*
 - limits direct `read`/`grep`/`glob` (and `ls`) to `max_orchestrator_reads` per user turn (default `4`);
 - blocks mutating shell commands (for example `git commit`, `git merge`, `rm`), while read-only shell such as `git merge-base` stays allowed.
 
-The mode is `orchestrator_guard: strict | warn | off` in `.opencode/project-mode.yaml` (default `strict`). Exit hatch: `uv run scripts/env_switch.py switch --guard off` (or `--profile solo`, which disables both the guard and the epistemic plugin). When the guard blocks an action it directs the orchestrator to delegate through `task()` instead of working around it.
+The guard mode is the `orchestrator_guard` key in `.opencode/project-mode.yaml` — `strict`, `warn`, or `off` (default `strict` when the file is absent). To switch the guard off at runtime, set `orchestrator_guard: off` in `.opencode/project-mode.yaml`. To disable the governance plugin entirely, set the `enabled` option of its `plugin` tuple to `false` in `opencode.json`: the plugin returns immediately when `options.enabled === false`. When the guard blocks an action it directs the orchestrator to delegate through `task()` instead of working around it.
+
+When `.opencode/project-mode.yaml` is absent, `governance.ts` uses these built-in defaults from `lib/config.ts`:
+
+```ts
+export const DEFAULT_PROJECT_CONFIG = {
+  depth: "balanced",
+  rigor: false,
+  orchestrator_guard: "strict",
+  max_orchestrator_reads: 4,
+  orchestrator_agents: ["sisyphus", "atlas"],
+  thrashing: {
+    theta_f: 2,
+    theta_d: 3,
+    theta_r: 0.35,
+    warmup_turns: 2,
+    max_resets: 3,
+  },
+  epistemic: {
+    enabled: false,
+    enforce_reset: false,
+    mcp_url: "http://127.0.0.1:8787/mcp/epistemic",
+    mcp_timeout_ms: 1500,
+  },
+}
+```
 
 ## Epistemic Plugin
 
@@ -280,7 +315,7 @@ epistemic:
   mcp_timeout_ms: 1500
 ```
 
-It adds V1 provenance tagging, thrashing escalation, and guarded context reset. Every live-message mutation fails closed to the unmodified message stream. When `enforce_reset` is true, a proven thrashing event requires a reset instead of only warning. Toggle with `uv run scripts/env_switch.py switch --epistemic on|off`.
+It adds V1 provenance tagging, thrashing escalation, and guarded context reset. Every live-message mutation fails closed to the unmodified message stream. When `enforce_reset` is true, a proven thrashing event requires a reset instead of only warning. The plugin is gated solely by `epistemic.enabled` in `.opencode/project-mode.yaml` (default `false`): `epistemic.ts` reads that config file at startup and returns immediately when it is not `true`. It never reads the options on its `plugin` tuple, so an `epistemic.ts` option in `opencode.json` has no effect — change `epistemic.enabled` in `.opencode/project-mode.yaml` instead.
 
 ## Permissions on OpenCode 1.18.x
 
@@ -306,11 +341,11 @@ This permission model is specific to OpenCode **1.18.x**.
 - The V2-documented `permissions:` (plural) rule-list key is parsed but **inert** in agent files. Rules written that way silently do nothing.
 - The plural `agents` config key is rejected.
 
-Use `permission` (singular) in frontmatter and `agent` (singular) in project config. `uv run scripts/env_switch.py verify` flags an inert plural `permissions:` key.
+Use `permission` (singular) in frontmatter and `agent` (singular) in project config. The PEtFiSh development repository's `scripts/env_switch.py verify` (development tooling, not installed with any pack) flags an inert plural `permissions:` key.
 
-## Environment Tooling
+## Development-Repository Tooling (Not Shipped)
 
-Three stdlib scripts manage the governance environment. All run from the project root and never print provider credentials.
+The three stdlib scripts below exist only in the PEtFiSh **development repository** and are not installed with any pack. They run from the development repository root and never print provider credentials.
 
 ### `scripts/env_switch.py`
 

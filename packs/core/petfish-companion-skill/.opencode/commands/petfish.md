@@ -87,13 +87,11 @@ uv run .opencode/skills/petfish-companion/scripts/catalog_query.py --search "<ke
 提示用户运行安装命令：
 
 ```bash
-# 本地安装
-./install.ps1 -Pack <alias> -Target .   # PowerShell
-./install.sh --pack <alias> --target .   # Bash
+# 本地安装（在目标工作区中运行，仓库克隆位于 ./petfish.ai）
+uv run ./petfish.ai/install.py --pack <alias> --platform <PLATFORM> --target .
 
 # 远程安装
-& ([scriptblock]::Create((irm https://raw.githubusercontent.com/kylecui/petfish.ai/master/remote-install.ps1))) -Pack <alias>
-curl -fsSL https://raw.githubusercontent.com/kylecui/petfish.ai/master/remote-install.sh | bash -s -- --pack <alias>
+uv run https://raw.githubusercontent.com/kylecui/petfish.ai/master/install.py --pack <alias> --platform <PLATFORM>
 ```
 
 注意：companion自身不直接执行安装，而是生成并展示正确的安装命令让用户执行。

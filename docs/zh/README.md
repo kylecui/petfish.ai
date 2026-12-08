@@ -220,7 +220,7 @@ Upgrade PEtFiSh by following: https://raw.githubusercontent.com/kylecui/petfish.
 
 ### Unreleased — Companion 1.13.0（治理 + 认知 + 原生Agents）
 
-- **Companion 1.13.0（未发布）**：`companion` pack新增治理插件（默认启用）、认知插件（epistemic，默认关闭）与11个原生OpenCode agent，以扁平`.md`文件安装到`.opencode/agents/`下——`sisyphus`与`atlas`可作主Agent；`oracle`、`metis`、`momus`、`prometheus`、`explore`、`librarian`、`sisyphus-junior`、`multimodal-looker`、`hephaestus`为子Agent。agent文件可移植（不锁定模型、无机器特定路径）；在项目`opencode.json`的`agent.<id>.model`下按agent绑定模型，`default_agent`需自行设置——安装器从不写入。新增编排守卫（对`sisyphus`/`atlas`阻断`.sisyphus/`/`.petfish/`/`.opencode/`之外的直接写入、4次读取预算、可变shell阻断）、可选认知回路、OpenCode 1.18.x权限模型说明（复数`permissions:`键无效），以及`env_switch.py`/`verify_container.py`/`prompt_evolution.py`工具。详见[Companion Gateway技术文档](companion-gateway.md)。
+- **Companion 1.13.0（未发布）**：`companion` pack新增治理插件（默认启用）、认知插件（epistemic，默认关闭）与11个原生OpenCode agent，以扁平`.md`文件安装到`.opencode/agents/`下——`sisyphus`与`atlas`可作主Agent；`oracle`、`metis`、`momus`、`prometheus`、`explore`、`librarian`、`sisyphus-junior`、`multimodal-looker`、`hephaestus`为子Agent。agent文件可移植（不锁定模型、无机器特定路径）；在项目`opencode.json`的`agent.<id>.model`下按agent绑定模型，`default_agent`需自行设置——安装器从不写入。新增编排守卫（对`sisyphus`/`atlas`阻断`.sisyphus/`/`.petfish/`/`.opencode/`之外的直接写入、4次读取预算、可变shell阻断）、可选认知回路、OpenCode 1.18.x权限模型说明（复数`permissions:`键无效），以及PEtFiSh开发仓库的工具（不随任何pack安装）：`env_switch.py`/`verify_container.py`/`prompt_evolution.py`脚本。详见[Companion Gateway技术文档](companion-gateway.md)。
 
 ### v3.7 — 代码审查注释
 
