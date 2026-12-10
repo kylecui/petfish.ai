@@ -205,13 +205,21 @@ Online Topic Check uses conversation-state heuristics instead of MCP topic_detec
 
 ## Install
 
-Install the `companion` + `context` packs — Gateway activates automatically:
+Install the `companion` + `context` packs with the one-command wrapper — Gateway activates automatically.
 
-```bash
-uv run https://raw.githubusercontent.com/kylecui/petfish.ai/master/install.py --pack companion,context
+**Windows PowerShell 5.1 or PowerShell 7:**
+```powershell
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/kylecui/petfish.ai/master/bootstrap.ps1))) --pack companion,context
 ```
 
-Gateway rules are injected into the target project via the AGENTS.md pack merge mechanism.
+**Linux, WSL, macOS:**
+```bash
+curl -fsSL https://raw.githubusercontent.com/kylecui/petfish.ai/master/bootstrap.sh | sh -s -- --pack companion,context
+```
+
+The wrapper ensures `uv` at user level and delegates to `uv run install.py --global`. For OpenCode the global scope is `~/.config/opencode` and includes `agents/`, `plugin/` (with `plugin/lib/`), `mcp/<server>/`, `skills/`, `commands/`, `skill-index.json`, and `installed-packs.json`. It edits `opencode.json` only to add the pack's MCP servers (absolute paths to `uv` and the server script), `plugin` tuples for plugins that need options, and `default_agent` when `--default-agent` is given; other entries are never removed or rewritten, and a timestamped backup (newest three kept) is written before the first change. Plugins without options are not registered because OpenCode 1.18.x scans the plugin directories automatically.
+
+Gateway rules are injected via the registered plugins; project-scope installs additionally merge an `AGENTS.md` section.
 
 ## Verify
 
@@ -256,16 +264,17 @@ The shipped files are portable: no model pins (each inherits the session model) 
 }
 ```
 
-The installer never writes `default_agent`. To start every session with the sisyphus persona, add `"default_agent": "sisyphus"` to the workspace's `opencode.json` (or to the user-level `~/.config/opencode/opencode.json` to apply to every workspace).
+The installer writes `default_agent` only when `--default-agent` is passed (OpenCode platform). To start every session with the sisyphus persona, pass `--default-agent sisyphus`; otherwise add `"default_agent": "sisyphus"` yourself to the workspace's `opencode.json` (or to the user-level `~/.config/opencode/opencode.json` to apply to every workspace).
 
 ## Using the runtime in another workspace
 
+- **User-level (recommended)** — the one-command wrapper uses `--global`, which deploys the runtime into `~/.config/opencode` and registers it in `~/.config/opencode/opencode.json`. `--upgrade` refreshes owned files only; `--uninstall --pack companion` removes exactly what was installed.
 - **Per workspace** — run the installer with an explicit target:
   ```bash
   uv run <path to install.py> --pack companion --target <workspace>
   ```
-  The target directory must already exist. The installer merges its plugin entries into an existing `opencode.json` and never sets `default_agent`. Agent files, the manifest-registered plugin entrypoints and their `lib/` assets are not overwritten without `--force`, and an upgrade to a newer pack version applies `--force` automatically; MCP server directories and the legacy `system-prompt-rules.ts` entrypoint are re-deployed on every install.
-- **User-level, manual** (the installer does not automate it) — copy the 11 agent files to `~/.config/opencode/agents/`, copy `governance.ts`, `epistemic.ts`, `companion-gateway.ts` and the whole `lib/` directory to `~/.config/opencode/plugin/`, register them in `~/.config/opencode/opencode.json` under `plugin` with absolute paths, and set `default_agent` there. `lib/` must sit next to the entrypoints or the governance plugin does not initialise. This was verified with OpenCode 1.18.3 on Windows (isolated profile) and on Linux.
+  The target directory must already exist. The installer merges its plugin entries into an existing `opencode.json`. Agent files, the manifest-registered plugin entrypoints and their `lib/` assets are not overwritten without `--force`, and an upgrade to a newer pack version applies `--force` automatically; MCP server directories and the legacy `system-prompt-rules.ts` entrypoint are re-deployed on every install. Pass `--default-agent sisyphus` to set `default_agent`; otherwise the installer leaves it untouched.
+- **Manual copy (fallback)** — copy the 11 agent files to `~/.config/opencode/agents/`, copy `governance.ts`, `epistemic.ts`, `companion-gateway.ts` and the whole `lib/` directory to `~/.config/opencode/plugin/`, register them in `~/.config/opencode/opencode.json` under `plugin` with absolute paths, and set `default_agent` there. `lib/` must sit next to the entrypoints or the governance plugin does not initialise. This was verified with OpenCode 1.18.3 on Windows (isolated profile) and on Linux.
 - **Caution** — if a workspace already contains a different `.opencode/plugin/lib/policy.ts`, the installer leaves it in place and the governance plugin will not initialise. Remove that file or reinstall with `--force`.
 
 ## Governance Plugin (Orchestrator Guard)

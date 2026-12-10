@@ -197,13 +197,21 @@ Gateway靠两个东西：
 
 ## 安装
 
-装上 `companion` + `context` pack就自动生效：
+用一条命令装 `companion` + `context` pack，Gateway自动生效。
 
-```bash
-uv run https://raw.githubusercontent.com/kylecui/petfish.ai/master/install.py --pack companion,context
+**Windows PowerShell 5.1 或 PowerShell 7：**
+```powershell
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/kylecui/petfish.ai/master/bootstrap.ps1))) --pack companion,context
 ```
 
-Gateway规则通过AGENTS.md的pack merge机制注入目标项目。
+**Linux、WSL、macOS：**
+```bash
+curl -fsSL https://raw.githubusercontent.com/kylecui/petfish.ai/master/bootstrap.sh | sh -s -- --pack companion,context
+```
+
+包装器确保 `uv` 用户级可用，并委托 `uv run install.py --global`。OpenCode 的用户级目录是 `~/.config/opencode`，包含 `agents/`、`plugin/`（含 `plugin/lib/`）、`mcp/<server>/`、`skills/`、`commands/`、`skill-index.json`、`installed-packs.json`。它只在 `opencode.json` 中追加该 pack 的 MCP server（指向 `uv` 与 server 脚本的绝对路径）、需要选项的 `plugin` 元组，以及 `--default-agent` 给定时的 `default_agent`；其他条目绝不删除或改写，首次修改前写带时间戳的备份并只保留最新三份。无需选项的插件不注册——OpenCode 1.18.x 会自动扫描插件目录。
+
+Gateway规则通过已注册的插件注入；项目级安装还会额外合并一段 `AGENTS.md`。
 
 ## 验证
 
@@ -248,16 +256,17 @@ uv run pytest tests/test_companion_gateway.py -v
 }
 ```
 
-安装器从不写入`default_agent`。要让每次会话都以sisyphus人设启动，在workspace的`opencode.json`里加`"default_agent": "sisyphus"`（或加到用户级`~/.config/opencode/opencode.json`以作用于所有工作区）。
+安装器仅在传 `--default-agent` 时写入 `default_agent`（仅 OpenCode 平台）。要让每次会话都以sisyphus人设启动，传 `--default-agent sisyphus`；否则在workspace的`opencode.json`里加`"default_agent": "sisyphus"`（或加到用户级`~/.config/opencode/opencode.json`以作用于所有工作区）。
 
 ## 在其他工作区使用运行时（Using the runtime in another workspace）
 
+- **用户级（推荐）** —— 一条命令包装器使用 `--global`，把运行时部署到 `~/.config/opencode` 并注册进 `~/.config/opencode/opencode.json`。`--upgrade` 只刷新自有文件；`--uninstall --pack companion` 精确移除安装内容。
 - **按工作区** —— 用显式目标运行安装器：
   ```bash
   uv run <path to install.py> --pack companion --target <workspace>
   ```
-  目标目录必须已存在。安装器会把插件条目合并进已有的`opencode.json`，也从不设置`default_agent`。agent文件、manifest注册的插件入口及其`lib/`资源在不带`--force`时不会被覆盖，而升级到更新版本的pack会自动应用`--force`；MCP服务器目录和legacy `system-prompt-rules.ts`入口在每次安装时都会重新部署。
-- **用户级，手动**（安装器不自动完成）—— 把11个agent文件复制到`~/.config/opencode/agents/`，把`governance.ts`、`epistemic.ts`、`companion-gateway.ts`和整个`lib/`目录复制到`~/.config/opencode/plugin/`，在`~/.config/opencode/opencode.json`的`plugin`下用绝对路径注册它们，并在那里设置`default_agent`。`lib/`必须与入口文件相邻，否则治理插件无法初始化。此方式已在Windows（隔离profile）和Linux上用OpenCode 1.18.3验证。
+  目标目录必须已存在。安装器会把插件条目合并进已有的`opencode.json`。agent文件、manifest注册的插件入口及其`lib/`资源在不带`--force`时不会被覆盖，而升级到更新版本的pack会自动应用`--force`；MCP服务器目录和legacy `system-prompt-rules.ts`入口在每次安装时都会重新部署。传 `--default-agent sisyphus` 可写入 `default_agent`，否则安装器保持不动。
+- **手动复制（回退）** —— 把11个agent文件复制到`~/.config/opencode/agents/`，把`governance.ts`、`epistemic.ts`、`companion-gateway.ts`和整个`lib/`目录复制到`~/.config/opencode/plugin/`，在`~/.config/opencode/opencode.json`的`plugin`下用绝对路径注册它们，并在那里设置`default_agent`。`lib/`必须与入口文件相邻，否则治理插件无法初始化。此方式已在Windows（隔离profile）和Linux上用OpenCode 1.18.3验证。
 - **注意** —— 如果某工作区已存在不同的`.opencode/plugin/lib/policy.ts`，安装器会原样保留，治理插件将无法初始化。删除该文件或用`--force`重装。
 
 ## 治理插件（编排守卫）

@@ -480,6 +480,7 @@ Todo系统追踪的是agent可自主完成的工作，不是用户决策或外�
 ### 关键陷阱：安装器唯一化后的触点
 
 - **统一Python安装器**（`install.py`，唯一）：通过 `uv run` 远程执行，PEP 723 inline script自动引导，内置镜像回退（`ghfast.top` → `ghproxy.com`），通过 petfish-market 动态解析可选 pack。
+- **`bootstrap.ps1` / `bootstrap.sh`**：薄包装，仅确保 `uv` 用户级可用并委托 `uv run install.py --global`，自身**不是**安装器；可用 `-InstallScript` / `--install-script` 或 `PETFiSH_INSTALL_PY` 指向本地 `install.py`。
 - **4个legacy shell安装器**（`install.ps1`、`install.sh`、`remote-install.ps1`、`remote-install.sh`）已于 **v3.0 删除**。任何文档、脚本或工具仍引用它们即为过时。
 - **v1.4市场分发**：可选pack（`packs/optional/`）通过petfish-market分发，`install.py` 通过 `query_market_index()` 自动解析。核心pack（`packs/core/`）仍直接从petfish.ai仓库下载。
 

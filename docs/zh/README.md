@@ -39,13 +39,19 @@
 
 ## 快速开始
 
-```bash
-uv run https://raw.githubusercontent.com/kylecui/petfish.ai/master/install.py --pack init,companion --detect
+一条命令安装或升级用户级运行时（skill、agent、plugin、MCP server），并自动写入 OpenCode 配置，装完重启 OpenCode 即可。
+
+**Windows PowerShell 5.1 或 PowerShell 7：**
+```powershell
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/kylecui/petfish.ai/master/bootstrap.ps1))) --pack init,companion
 ```
 
-装完输入 `/initproject`——胖鱼问你项目类型，自动装上匹配的能力包。
+**Linux、WSL、macOS：**
+```bash
+curl -fsSL https://raw.githubusercontent.com/kylecui/petfish.ai/master/bootstrap.sh | sh -s -- --pack init,companion
+```
 
-> 安装脚本自动获取最新稳定release，不用指定版本号。
+`bootstrap.ps1` / `bootstrap.sh` 只是薄包装——确保 `uv` 用户级可用（`~/.local/bin`，无需 sudo，不修改 profile），获取 `install.py`（优先 GitHub，镜像仅作回退并给出可见告警），再委托 `uv run install.py --global`；加 `--default-agent sisyphus` 可让每次会话默认使用编排者人设，随后在项目里输入 `/initproject`，胖鱼会按所选 profile 自动装上匹配的能力包；可用 `-InstallScript` / `--install-script` 或 `PETFiSH_INSTALL_PY` 指向本地 `install.py`。远程一行命令需等本次改动合并发布后才提供新脚本，在此之前走本地安装方式；POSIX 脚本已在 Linux 验证，尚未在 macOS 上执行。
 
 ---
 
@@ -187,11 +193,18 @@ PEtFiSh 现在有 ChatGPT GPT 版本 —— 不需要本地安装，不依赖 Op
 
 ## 升级
 
-运行 `/petfish upgrade` 查看适合当前OS的升级命令，或直接重跑安装命令加 `--force`：
+运行 `/petfish upgrade`，或用同一条命令加 `--upgrade`：
 
-```bash
-uv run https://raw.githubusercontent.com/kylecui/petfish.ai/master/install.py --pack all --force
+```powershell
+# Windows PowerShell 5.1 或 PowerShell 7
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/kylecui/petfish.ai/master/bootstrap.ps1))) --upgrade
 ```
+```bash
+# Linux、WSL、macOS
+curl -fsSL https://raw.githubusercontent.com/kylecui/petfish.ai/master/bootstrap.sh | sh -s -- --upgrade
+```
+
+`--upgrade` 只刷新安装器拥有的文件，绝不覆盖非自有文件（需要覆盖时用 `--force`）；不带 `--pack` 时升级当前作用域内全部已装 pack，带 `--pack <alias>` 时只升级指定 pack。有 pack 无法处理时以非零码退出。
 
 或者让AI帮你：
 
@@ -220,7 +233,7 @@ Upgrade PEtFiSh by following: https://raw.githubusercontent.com/kylecui/petfish.
 
 ### Unreleased — Companion 1.13.0（治理 + 认知 + 原生Agents）
 
-- **Companion 1.13.0（未发布）**：`companion` pack新增治理插件（默认启用）、认知插件（epistemic，默认关闭）与11个原生OpenCode agent，以扁平`.md`文件安装到`.opencode/agents/`下——`sisyphus`与`atlas`可作主Agent；`oracle`、`metis`、`momus`、`prometheus`、`explore`、`librarian`、`sisyphus-junior`、`multimodal-looker`、`hephaestus`为子Agent。agent文件可移植（不锁定模型、无机器特定路径）；在项目`opencode.json`的`agent.<id>.model`下按agent绑定模型，`default_agent`需自行设置——安装器从不写入。新增编排守卫（对`sisyphus`/`atlas`阻断`.sisyphus/`/`.petfish/`/`.opencode/`之外的直接写入、4次读取预算、可变shell阻断）、可选认知回路、OpenCode 1.18.x权限模型说明（复数`permissions:`键无效），以及PEtFiSh开发仓库的工具（不随任何pack安装）：`env_switch.py`/`verify_container.py`/`prompt_evolution.py`脚本。详见[Companion Gateway技术文档](companion-gateway.md)。
+- **Companion 1.13.0（未发布）**：`companion` pack新增治理插件（默认启用）、认知插件（epistemic，默认关闭）与11个原生OpenCode agent，以扁平`.md`文件安装到`.opencode/agents/`下——`sisyphus`与`atlas`可作主Agent；`oracle`、`metis`、`momus`、`prometheus`、`explore`、`librarian`、`sisyphus-junior`、`multimodal-looker`、`hephaestus`为子Agent。agent文件可移植（不锁定模型、无机器特定路径）；在项目`opencode.json`的`agent.<id>.model`下按agent绑定模型；传 `--default-agent sisyphus` 可让安装器写入 `default_agent`，否则需自行设置。新增编排守卫（对`sisyphus`/`atlas`阻断`.sisyphus/`/`.petfish/`/`.opencode/`之外的直接写入、4次读取预算、可变shell阻断）、可选认知回路、OpenCode 1.18.x权限模型说明（复数`permissions:`键无效），以及PEtFiSh开发仓库的工具（不随任何pack安装）：`env_switch.py`/`verify_container.py`/`prompt_evolution.py`脚本。详见[Companion Gateway技术文档](companion-gateway.md)。
 
 ### v3.7 — 代码审查注释
 
