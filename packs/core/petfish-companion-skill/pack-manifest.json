@@ -20,9 +20,14 @@
       "source": ".opencode/plugin/epistemic.ts",
       "target": ".opencode/plugin/epistemic.ts",
       "options": {"enabled": false, "enforce": false}
+    },
+    {
+      "source": ".opencode/plugin/model-router.ts",
+      "target": ".opencode/plugin/model-router.ts",
+      "options": {"enabled": true, "gatewayProviders": ["harness"], "mediumFallback": "high", "log": true}
     }
   ],
-  "plugin_count": 3,
+  "plugin_count": 4,
   "skills": [
     "fish-brain",
     "fish-market"

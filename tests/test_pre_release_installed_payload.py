@@ -150,6 +150,7 @@ class TestTreeParity:
 PACK = "petfish-companion-skill"
 GOVERNANCE = "import { x } from './lib/x'\n"
 EPISTEMIC = "import { x } from './lib/x'\n"
+MODEL_ROUTER = "import { x } from './lib/x'\n"
 LIB_X = "export const x = 1\n"
 
 
@@ -173,6 +174,7 @@ def _base_config(plugin=None):
         else [
             ".opencode/plugin/governance.ts",
             [".opencode/plugin/epistemic.ts", {"enabled": False}],
+            [".opencode/plugin/model-router.ts", {"enabled": True}],
         ]
     }
 
@@ -184,6 +186,7 @@ def _build_target(tmp_path, *, config=None, registry=None):
     _write(src_lib / "x.ts", LIB_X)
     _write(target / ".opencode" / "plugin" / "governance.ts", GOVERNANCE)
     _write(target / ".opencode" / "plugin" / "epistemic.ts", EPISTEMIC)
+    _write(target / ".opencode" / "plugin" / "model-router.ts", MODEL_ROUTER)
     _write(target / ".opencode" / "plugin" / "lib" / "x.ts", LIB_X)
     _write(target / ".opencode" / "agents" / "a.md", "agent a\n")
     _write(target / ".opencode" / "agents" / "b.md", "agent b\n")

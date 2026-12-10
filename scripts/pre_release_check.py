@@ -56,7 +56,7 @@ COMPANION_MANIFEST = COMPANION_PACK / "pack-manifest.json"
 COURSE_MANIFEST = COURSE_PACK / "pack-manifest.json"
 COMPANION_PLUGIN_DIR = COMPANION_PACK / ".opencode" / "plugin"
 COMPANION_LIB_SRC = COMPANION_PLUGIN_DIR / "lib"
-GOVERNANCE_ENTRYPOINTS = ("governance.ts", "epistemic.ts")
+GOVERNANCE_ENTRYPOINTS = ("governance.ts", "epistemic.ts", "model-router.ts")
 RUNTIME_LIB_SUBDIR = "lib"
 PAYLOAD_PACK_NAMES = ("companion", "course")
 

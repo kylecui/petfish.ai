@@ -8,6 +8,7 @@ that rejects model pinning in frontmatter.
 from __future__ import annotations
 
 import importlib.util
+import json
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -166,3 +167,65 @@ def test_agents_portable_rejects_model_pin(tmp_path: Path) -> None:
     assert ok is False
     assert "atlas.md" in detail
     assert "model" in detail
+
+
+# --- Project provider/agent wiring (epistemic-harness gateway trial) ---------
+
+HARNESS_MODELS = {
+    "zhipu-glm-5.4",
+    "zhipu-glm-5.3-flash",
+    "kimi-k3.1-pro",
+    "kimi-for-coding",
+    "opencode-deepseek-v4.1-flash",
+    "workbuddy-hy4",
+    "workbuddy-glm-5.4",
+    "copilot-claude-fable-5.2",
+    "copilot-claude-sonnet-5.5",
+    "google-ai-gemini-4-neon",
+    "google-ai-gemini-4-hydrogen",
+}
+
+
+def _project_config() -> dict:
+    return json.loads((REPO_ROOT / "opencode.json").read_text(encoding="utf-8"))
+
+
+def test_project_provider_declares_harness_gateway() -> None:
+    harness = _project_config()["provider"]["harness"]
+    assert harness["npm"] == "@ai-sdk/openai-compatible"
+    assert harness["name"] == "Epistemic Harness Gateway"
+    assert harness["options"]["baseURL"] == "http://127.0.0.1:8787/v1"
+    assert harness["options"]["apiKey"] == "local-harness-proxy"
+    assert set(harness["models"]) == HARNESS_MODELS
+    for model_id, entry in harness["models"].items():
+        assert entry["name"].startswith("Harness: "), model_id
+        assert entry["limit"]["context"] > 0, model_id
+        assert entry["limit"]["output"] > 0, model_id
+
+
+def test_only_readonly_agents_route_through_harness() -> None:
+    agents = _project_config()["agent"]
+    assert agents["explore"]["model"] == "harness/zhipu-glm-5.3-flash"
+    assert agents["librarian"]["model"] == "harness/zhipu-glm-5.3-flash"
+
+    untouched = {
+        "sisyphus": "zhipuai-coding-plan/glm-5.3-flash",
+        "atlas": "zhipuai-coding-plan/glm-5.4",
+        "sisyphus-junior": "opencode-go/deepseek-v4.1-flash",
+        "hephaestus": "opencode-go/deepseek-v4.1-flash",
+        "oracle": "kimi-code-plan-cn/k3.1-pro",
+        "metis": "zhipuai-coding-plan/glm-5.4",
+        "momus": "zhipuai-coding-plan/glm-5.4",
+        "prometheus": "zhipuai-coding-plan/glm-5.4",
+        "multimodal-looker": "zhipuai-coding-plan/glm-5.3-flash",
+    }
+    for name, model in untouched.items():
+        assert agents[name]["model"] == model, name
+
+    harness_agents = {
+        name
+        for name, body in agents.items()
+        if isinstance(body.get("model"), str)
+        and body["model"].startswith("harness/")
+    }
+    assert harness_agents == {"explore", "librarian"}
