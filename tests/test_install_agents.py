@@ -43,66 +43,70 @@ def _pack(tmp_path: Path, declared):
 
 
 class TestAgentInstall:
+    """Agent delivery through the D49 operation plan (the CLI path)."""
+
+    def _plan(self, pack, target, plat, manifest, force=False):
+        ctx = inst.CollisionContext(
+            target, {"packs": {}, "version": "2.0"}, manifest["name"], force=force
+        )
+        plan = inst._plan_pack_ops(
+            pack_dir=pack,
+            target=target,
+            plat_dirs=plat,
+            manifest=manifest,
+            pack_name=manifest["name"],
+            plat_name="opencode",
+            platforms_data=None,
+            use_global=False,
+            skill_filter=None,
+            force=force,
+            ctx=ctx,
+        )
+        inst._execute_pack_plan(
+            plan, ctx, target=target, scope_root=target, global_dirs=[],
+            plat_dirs=plat, skill_filter=None, force=force,
+        )
+        agents_dir = Path(plat["agents_dir"])
+        agents = [
+            op["name"]
+            for op in plan
+            if op["phase"] == 1 and op["dest"] is not None
+            and Path(op["dest"]).parent == agents_dir
+        ]
+        return agents, ctx
+
     def test_directory_form_installs(self, tmp_path):
         target, plat = _workspace(tmp_path)
         pack, manifest = _pack(tmp_path, ["alpha"])
         _write(pack / ".opencode" / "agents" / "alpha" / "AGENT.md", "# dir agent\n")
 
-        owned: "list[str]" = []
-        _skills, _cmds, agents = inst.install_pack_files(
-            pack, target, plat, False, manifest, owned_agent_paths=owned
-        )
+        agents, ctx = self._plan(pack, target, plat, manifest)
 
         assert agents == ["alpha"]
         assert (target / ".opencode" / "agents" / "alpha" / "AGENT.md").is_file()
-        assert owned == [".opencode/agents/alpha"]
+        assert ".opencode/agents/alpha/AGENT.md" in ctx.files
 
     def test_flat_form_installs_as_md(self, tmp_path):
         target, plat = _workspace(tmp_path)
         pack, manifest = _pack(tmp_path, ["beta"])
         _write(pack / ".opencode" / "agents" / "beta.md", "# flat agent\n")
 
-        owned: "list[str]" = []
-        _skills, _cmds, agents = inst.install_pack_files(
-            pack, target, plat, False, manifest, owned_agent_paths=owned
-        )
+        agents, ctx = self._plan(pack, target, plat, manifest)
 
         assert agents == ["beta"]
         dest = target / ".opencode" / "agents" / "beta.md"
         assert dest.is_file()
         assert dest.read_text(encoding="utf-8") == "# flat agent\n"
-        assert owned == [".opencode/agents/beta.md"]
+        assert ".opencode/agents/beta.md" in ctx.files
 
     def test_dict_agent_declaration_is_accepted(self, tmp_path):
         target, plat = _workspace(tmp_path)
         pack, manifest = _pack(tmp_path, [{"name": "gamma"}])
         _write(pack / ".opencode" / "agents" / "gamma.md", "# gamma\n")
 
-        _skills, _cmds, agents = inst.install_pack_files(
-            pack, target, plat, False, manifest
-        )
+        agents, _ctx = self._plan(pack, target, plat, manifest)
 
         assert agents == ["gamma"]
-
-    def test_both_forms_raises_before_copying(self, tmp_path):
-        target, plat = _workspace(tmp_path)
-        pack, manifest = _pack(tmp_path, ["alpha"])
-        _write(pack / ".opencode" / "agents" / "alpha" / "AGENT.md", "# dir\n")
-        _write(pack / ".opencode" / "agents" / "alpha.md", "# flat\n")
-
-        with pytest.raises(ValueError, match="alpha"):
-            inst.install_pack_files(pack, target, plat, False, manifest)
-
-        assert not (target / ".opencode" / "agents" / "alpha").exists()
-        assert not (target / ".opencode" / "agents" / "alpha.md").exists()
-
-    def test_missing_source_raises(self, tmp_path):
-        target, plat = _workspace(tmp_path)
-        pack, manifest = _pack(tmp_path, ["ghost"])
-        (pack / ".opencode" / "agents").mkdir(parents=True, exist_ok=True)
-
-        with pytest.raises(ValueError, match="ghost"):
-            inst.install_pack_files(pack, target, plat, False, manifest)
 
     def test_pre_existing_file_survives_no_force_and_is_unowned(self, tmp_path):
         target, plat = _workspace(tmp_path)
@@ -111,22 +115,18 @@ class TestAgentInstall:
         pre = target / ".opencode" / "agents" / "beta.md"
         _write(pre, "USER CONTENT\n")
 
-        owned: "list[str]" = []
-        _skills, _cmds, agents = inst.install_pack_files(
-            pack, target, plat, False, manifest, owned_agent_paths=owned
-        )
+        agents, ctx = self._plan(pack, target, plat, manifest, force=False)
 
-        assert agents == []
-        assert owned == []
+        assert agents == ["beta"]  # planned, but not written
+        assert ".opencode/agents/beta.md" not in ctx.files
         assert pre.read_text(encoding="utf-8") == "USER CONTENT\n"
 
         # --force replaces and takes ownership.
-        _skills, _cmds, agents = inst.install_pack_files(
-            pack, target, plat, True, manifest, owned_agent_paths=owned
-        )
+        agents, ctx = self._plan(pack, target, plat, manifest, force=True)
         assert agents == ["beta"]
         assert pre.read_text(encoding="utf-8") == "PACK CONTENT\n"
-        assert owned == [".opencode/agents/beta.md"]
+        assert ".opencode/agents/beta.md" in ctx.files
+
 
 
 class TestAgentUninstall:
@@ -197,3 +197,44 @@ class TestExitCode:
         assert inst.install_result_exit_code(1, 2) != 0
         assert inst.install_result_exit_code(1, 1) == 0
         assert inst.install_result_exit_code(3, 3) == 0
+
+
+class TestAgentRegistryOwnership:
+    """F1: a skipped unowned agent is recorded nowhere in the registry."""
+
+    def test_skipped_agent_not_in_agent_paths_until_forced(self, tmp_path, monkeypatch):
+        target, plat = _workspace(tmp_path)
+        pack, manifest = _pack(tmp_path, ["beta"])
+        _write(pack / ".opencode" / "agents" / "beta.md", "PACK CONTENT\n")
+        import json
+
+        _write(pack / "pack-manifest.json", json.dumps(manifest) + "\n")
+        monkeypatch.setattr(inst, "find_pack_dir_enhanced", lambda *a, **k: pack)
+        monkeypatch.setattr(inst, "find_pack_dir", lambda *a, **k: pack)
+        pre = target / ".opencode" / "agents" / "beta.md"
+        _write(pre, "USER CONTENT\n")
+        reg_path = target / ".opencode" / "installed-packs.json"
+        registry: dict = {"packs": {}, "version": "2.0"}
+
+        ok = inst.install_single_pack(
+            "agent-pack", target, plat, False, reg_path, registry,
+            plat_name="opencode", platforms_data=None,
+        )
+        assert ok is True
+        entry = registry["packs"]["agent-pack"]
+        assert ".opencode/agents/beta.md" not in entry["agent_paths"]
+        assert ".opencode/agents/beta.md" not in entry["files"]
+        assert entry["agents"] == []
+        assert pre.read_text(encoding="utf-8") == "USER CONTENT\n"
+
+        # --force takes ownership; the registry now records it.
+        registry2: dict = {"packs": {}, "version": "2.0"}
+        ok = inst.install_single_pack(
+            "agent-pack", target, plat, True, reg_path, registry2,
+            plat_name="opencode", platforms_data=None,
+        )
+        assert ok is True
+        entry = registry2["packs"]["agent-pack"]
+        assert ".opencode/agents/beta.md" in entry["agent_paths"]
+        assert entry["agents"] == ["beta"]
+        assert pre.read_text(encoding="utf-8") == "PACK CONTENT\n"

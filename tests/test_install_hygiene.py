@@ -32,6 +32,15 @@ def _workspace(tmp_path: Path):
 
 
 class TestSkillTreeHygiene:
+    def _install_skill(self, target, pack, name="alpha"):
+        inst._install_tree(
+            pack / ".opencode" / "skills" / name,
+            target / ".opencode" / "skills" / name,
+            f".opencode/skills/{name}",
+            False,
+            inst._legacy_ctx(target),
+        )
+
     def test_junk_is_skipped_but_real_files_copied(self, tmp_path):
         target, plat = _workspace(tmp_path)
         pack = tmp_path / "pack"
@@ -42,9 +51,8 @@ class TestSkillTreeHygiene:
         _write(skill / "nested" / "__pycache__" / "z.pyc", "\0")
         _write(skill / ".pytest_cache" / "CACHEDIR.TAG", "tag\n")
         _write(skill / ".petfish" / "cache" / "junk.json", "{}\n")
-        manifest = {"name": "p", "version": "1.0.0", "skills": ["alpha"]}
 
-        inst.install_pack_files(pack, target, plat, False, manifest)
+        self._install_skill(target, pack)
 
         dest = target / ".opencode" / "skills" / "alpha"
         assert (dest / "SKILL.md").read_text(encoding="utf-8") == "# alpha\n"
@@ -60,9 +68,8 @@ class TestSkillTreeHygiene:
         skill = pack / ".opencode" / "skills" / "alpha"
         _write(skill / "SKILL.md", "# alpha\n")
         _write(skill / ".petfish" / "notes" / "sample.jsonl", '{"n":1}\n')
-        manifest = {"name": "p", "version": "1.0.0", "skills": ["alpha"]}
 
-        inst.install_pack_files(pack, target, plat, False, manifest)
+        self._install_skill(target, pack)
 
         dest = target / ".opencode" / "skills" / "alpha"
         notes = dest / ".petfish" / "notes" / "sample.jsonl"
@@ -76,9 +83,8 @@ class TestSkillTreeHygiene:
         _write(skill / "SKILL.md", "# alpha\n")
         _write(skill / "scripts" / "run.py", "print(1)\n")
         _write(skill / "references" / "ref.md", "# ref\n")
-        manifest = {"name": "p", "version": "1.0.0", "skills": ["alpha"]}
 
-        inst.install_pack_files(pack, target, plat, False, manifest)
+        self._install_skill(target, pack)
 
         src_count = sum(1 for p in skill.rglob("*") if p.is_file())
         dst = target / ".opencode" / "skills" / "alpha"
@@ -97,7 +103,10 @@ class TestMcpTreeHygiene:
         _write(mcp / ".petfish" / "cache" / "x.json", "{}\n")
         _write(mcp / ".petfish" / "keep.md", "# keep\n")
 
-        inst.deploy_mcp_servers(pack / ".opencode", target)
+        inst._install_tree(
+            mcp, target / ".opencode" / "mcp" / "srv", ".opencode/mcp/srv",
+            True, inst._legacy_ctx(target),
+        )
 
         dest = target / ".opencode" / "mcp" / "srv"
         assert (dest / "server.py").is_file()
@@ -113,7 +122,10 @@ class TestMcpTreeHygiene:
         _write(mcp / "__pycache__" / "x.cpython-311.pyc", "\0")
         _write(mcp / "srv" / "server.py", "print(1)\n")
 
-        inst.deploy_mcp_servers(pack / ".opencode", target)
+        inst._install_tree(
+            mcp / "srv", target / ".opencode" / "mcp" / "srv",
+            ".opencode/mcp/srv", True, inst._legacy_ctx(target),
+        )
 
         assert (target / ".opencode" / "mcp" / "srv" / "server.py").is_file()
         assert not (target / ".opencode" / "mcp" / "__pycache__").exists()
@@ -148,8 +160,26 @@ class TestClaudeHookHygiene:
         hooks = pack / ".claude" / "hooks"
         _write(hooks / "gateway.sh", "#!/bin/sh\n")
         _write(hooks / "stray.pyc", "\0")
-
-        inst.install_claude_hooks(pack, target, True)
+        plat = {
+            "skills_dir": target / ".claude" / "skills",
+            "commands_dir": target / ".claude" / "commands",
+            "agents_dir": target / ".claude" / "agents",
+            "config_file": str(target / ".claude" / "settings.json"),
+            "instructions_file": "CLAUDE.md",
+        }
+        manifest = {"name": "hook-pack", "version": "1.0.0", "skills": []}
+        ctx = inst.CollisionContext(
+            target, {"packs": {}, "version": "2.0"}, "hook-pack"
+        )
+        plan = inst._plan_pack_ops(
+            pack_dir=pack, target=target, plat_dirs=plat, manifest=manifest,
+            pack_name="hook-pack", plat_name="claude", platforms_data=None,
+            use_global=False, skill_filter=None, force=True, ctx=ctx,
+        )
+        inst._execute_pack_plan(
+            plan, ctx, target=target, scope_root=target, global_dirs=[],
+            plat_dirs=plat, skill_filter=None, force=True,
+        )
 
         dest = target / ".claude" / "hooks"
         assert (dest / "gateway.sh").is_file()

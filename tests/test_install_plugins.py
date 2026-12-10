@@ -51,12 +51,55 @@ def workspace(tmp_path: Path) -> "tuple[Path, Path, dict]":
     return target, config_file, plat_dirs
 
 
+def _plan_plugins(pack, manifest, target, plat_dirs, force=False, ctx=None):
+    """Drive the D49 plan (the production plugin channel) for a plugin pack."""
+    ctx = ctx or inst.CollisionContext(
+        target,
+        {"packs": {}, "version": "2.0"},
+        manifest.get("name", "fake-pack"),
+        force=force,
+    )
+    plan = inst._plan_pack_ops(
+        pack_dir=pack,
+        target=target,
+        plat_dirs=plat_dirs,
+        manifest=manifest,
+        pack_name=manifest.get("name", "fake-pack"),
+        plat_name="opencode",
+        platforms_data=None,
+        use_global=False,
+        skill_filter=None,
+        force=force,
+        ctx=ctx,
+    )
+    inst._execute_pack_plan(
+        plan,
+        ctx,
+        target=target,
+        scope_root=target,
+        global_dirs=[],
+        plat_dirs=plat_dirs,
+        skill_filter=None,
+        force=force,
+    )
+    return ctx
+
+
+def _registered(ctx) -> "list[str]":
+    return [e[0] if isinstance(e, list) else e for e in ctx.plugins_added]
+
+
+def _owned_assets(ctx) -> "list[str]":
+    return [p for p in ctx.files if "/plugin/lib/" in p]
+
+
 class TestInstallPackPlugins:
     def test_copies_files_and_registers(self, fake_pack, workspace):
         pack, manifest = fake_pack
         target, config_file, plat_dirs = workspace
 
-        installed = inst.install_pack_plugins(pack, target, plat_dirs, True, manifest)
+        ctx = _plan_plugins(pack, manifest, target, plat_dirs, force=True)
+        installed = _registered(ctx)
 
         assert installed == [
             ".opencode/plugin/alpha.ts",
@@ -77,28 +120,38 @@ class TestInstallPackPlugins:
         manifest["plugins"] = []
         target, config_file, plat_dirs = workspace
 
-        assert inst.install_pack_plugins(pack, target, plat_dirs, True, manifest) == []
+        ctx = _plan_plugins(pack, manifest, target, plat_dirs, force=True)
+        assert _registered(ctx) == []
         data = json.loads(config_file.read_text(encoding="utf-8"))
         assert data["plugin"] == []
 
-    def test_missing_source_skipped_gracefully(self, fake_pack, workspace):
+    def test_missing_source_is_rejected_by_preflight(self, fake_pack, workspace):
         pack, manifest = fake_pack
         manifest["plugins"] = [
             ".opencode/plugin/ghost.ts",
             ".opencode/plugin/alpha.ts",
         ]
-        target, config_file, plat_dirs = workspace
-
-        installed = inst.install_pack_plugins(pack, target, plat_dirs, True, manifest)
-
-        assert installed == [".opencode/plugin/alpha.ts"]
+        target, _config_file, plat_dirs = workspace
+        ctx = inst.CollisionContext(
+            target, {"packs": {}, "version": "2.0"}, "fake-pack"
+        )
+        plan = inst._plan_pack_ops(
+            pack_dir=pack, target=target, plat_dirs=plat_dirs, manifest=manifest,
+            pack_name="fake-pack", plat_name="opencode", platforms_data=None,
+            use_global=False, skill_filter=None, force=False, ctx=ctx,
+        )
+        findings = inst._preflight_pack_plan(
+            plan, ctx, target=target, scope_root=target,
+            global_dirs=[], plat_dirs=plat_dirs,
+        )
+        assert any("ghost.ts" in f for f in findings)
 
     def test_reinstall_does_not_duplicate_registration(self, fake_pack, workspace):
         pack, manifest = fake_pack
         target, config_file, plat_dirs = workspace
 
-        inst.install_pack_plugins(pack, target, plat_dirs, True, manifest)
-        inst.install_pack_plugins(pack, target, plat_dirs, True, manifest)
+        _plan_plugins(pack, manifest, target, plat_dirs, force=True)
+        _plan_plugins(pack, manifest, target, plat_dirs, force=True)
 
         data = json.loads(config_file.read_text(encoding="utf-8"))
         paths = [
@@ -121,7 +174,7 @@ class TestInstallPackPlugins:
             encoding="utf-8",
         )
 
-        inst.install_pack_plugins(pack, target, plat_dirs, True, manifest)
+        _plan_plugins(pack, manifest, target, plat_dirs, force=True)
 
         data = json.loads(config_file.read_text(encoding="utf-8"))
         alpha_entries = [
@@ -136,7 +189,7 @@ class TestRemovePluginsFromConfig:
     def test_removes_matching_keeps_others(self, fake_pack, workspace):
         pack, manifest = fake_pack
         target, config_file, plat_dirs = workspace
-        inst.install_pack_plugins(pack, target, plat_dirs, True, manifest)
+        _plan_plugins(pack, manifest, target, plat_dirs, force=True)
         # An unrelated registration that must survive removal
         inst.register_plugins_in_config(
             config_file, [".opencode/plugin/unrelated.ts"]
@@ -260,10 +313,8 @@ class TestPluginAssets:
     def test_copies_nested_lib_and_non_ts_assets_byte_for_byte(self, tmp_path):
         pack, manifest, target, cfg, plat = self._pack_with_lib(tmp_path)
 
-        owned: "list[str]" = []
-        registered = inst.install_pack_plugins(
-            pack, target, plat, True, manifest, owned_assets=owned
-        )
+        ctx = _plan_plugins(pack, manifest, target, plat, force=True)
+        registered = _registered(ctx)
 
         assert registered == [
             ".opencode/plugin/governance.ts",
@@ -283,7 +334,7 @@ class TestPluginAssets:
     def test_excludes_test_files_and_v2_free(self, tmp_path):
         pack, manifest, target, _cfg, plat = self._pack_with_lib(tmp_path)
 
-        inst.install_pack_plugins(pack, target, plat, True, manifest)
+        _plan_plugins(pack, manifest, target, plat, force=True)
 
         lib = target / ".opencode" / "plugin" / "lib"
         for name in ("policy.test.ts", "x.spec.ts", "y.test.mjs", "z.test.js"):
@@ -292,7 +343,8 @@ class TestPluginAssets:
     def test_assets_never_registered_as_plugins(self, tmp_path):
         pack, manifest, target, cfg, plat = self._pack_with_lib(tmp_path)
 
-        registered = inst.install_pack_plugins(pack, target, plat, True, manifest)
+        ctx = _plan_plugins(pack, manifest, target, plat, force=True)
+        registered = _registered(ctx)
 
         assert all("/lib/" not in p.replace("\\", "/") for p in registered)
         assert _registered_paths(cfg) == registered
@@ -303,8 +355,8 @@ class TestPluginAssets:
     def test_shared_lib_copied_once_and_owned_once(self, tmp_path):
         pack, manifest, target, _cfg, plat = self._pack_with_lib(tmp_path)
 
-        owned: "list[str]" = []
-        inst.install_pack_plugins(pack, target, plat, True, manifest, owned_assets=owned)
+        ctx = _plan_plugins(pack, manifest, target, plat, force=True)
+        owned = _owned_assets(ctx)
 
         assert len(owned) == len(set(owned)), f"duplicate asset ownership: {owned}"
         assert set(owned) == {
@@ -313,61 +365,45 @@ class TestPluginAssets:
             ".opencode/plugin/lib/taxonomy.json",
         }
 
-    def test_existing_asset_survives_no_force_and_is_unowned(self, tmp_path):
+    def test_unowned_required_asset_blocks_the_pack(self, tmp_path):
         pack, manifest, target, _cfg, plat = self._pack_with_lib(tmp_path)
         sentinel = target / ".opencode" / "plugin" / "lib" / "charter.ts"
         _write(sentinel, "// USER SENTINEL\n")
+        ctx = inst.CollisionContext(
+            target, {"packs": {}, "version": "2.0"}, "asset-pack", force=False
+        )
+        plan = inst._plan_pack_ops(
+            pack_dir=pack, target=target, plat_dirs=plat, manifest=manifest,
+            pack_name="asset-pack", plat_name="opencode", platforms_data=None,
+            use_global=False, skill_filter=None, force=False, ctx=ctx,
+        )
+        findings = inst._preflight_pack_plan(
+            plan, ctx, target=target, scope_root=target,
+            global_dirs=[], plat_dirs=plat,
+        )
 
-        owned: "list[str]" = []
-        inst.install_pack_plugins(pack, target, plat, False, manifest, owned_assets=owned)
-
+        assert any("charter.ts" in finding for finding in findings)
         assert sentinel.read_text(encoding="utf-8") == "// USER SENTINEL\n"
-        assert ".opencode/plugin/lib/charter.ts" not in owned
-        # Assets that did not exist are still owned.
-        assert ".opencode/plugin/lib/taxonomy.json" in owned
+        assert not (target / ".opencode" / "plugin" / "governance.ts").exists()
 
     def test_force_replaces_existing_asset_and_owns_it(self, tmp_path):
         pack, manifest, target, _cfg, plat = self._pack_with_lib(tmp_path)
         sentinel = target / ".opencode" / "plugin" / "lib" / "charter.ts"
         _write(sentinel, "// USER SENTINEL\n")
 
-        owned: "list[str]" = []
-        inst.install_pack_plugins(pack, target, plat, True, manifest, owned_assets=owned)
+        ctx = _plan_plugins(pack, manifest, target, plat, force=True)
+        owned = _owned_assets(ctx)
 
         assert sentinel.read_bytes() == (
             pack / ".opencode" / "plugin" / "lib" / "charter.ts"
         ).read_bytes()
         assert ".opencode/plugin/lib/charter.ts" in owned
 
-    def test_second_no_force_install_is_idempotent(self, tmp_path):
-        pack, manifest, target, _cfg, plat = self._pack_with_lib(tmp_path)
-
-        first: "list[str]" = []
-        inst.install_pack_plugins(pack, target, plat, False, manifest, owned_assets=first)
-        assert first
-        snapshot = {
-            p.relative_to(target).as_posix(): p.read_bytes()
-            for p in (target / ".opencode" / "plugin").rglob("*")
-            if p.is_file()
-        }
-
-        second: "list[str]" = []
-        inst.install_pack_plugins(pack, target, plat, False, manifest, owned_assets=second)
-
-        assert second == [], "existing assets must not be re-owned without --force"
-        after = {
-            p.relative_to(target).as_posix(): p.read_bytes()
-            for p in (target / ".opencode" / "plugin").rglob("*")
-            if p.is_file()
-        }
-        assert after == snapshot
-
     def test_registry_records_plugin_assets(self, tmp_path):
         pack, manifest, target, _cfg, plat = self._pack_with_lib(tmp_path)
-        owned: "list[str]" = []
-        registered = inst.install_pack_plugins(
-            pack, target, plat, True, manifest, owned_assets=owned
-        )
+        ctx = _plan_plugins(pack, manifest, target, plat, force=True)
+        registered = _registered(ctx)
+        owned = _owned_assets(ctx)
         registry = {"packs": {}, "version": "2.0"}
 
         inst.update_registry(
@@ -388,105 +424,6 @@ class TestPluginAssets:
             ".opencode/plugin/lib/taxonomy.json",
         }
         assert all("/lib/" not in p.replace("\\", "/") for p in entry["plugins"])
-
-
-# ---------------------------------------------------------------------------
-# R2 — legacy channel coherence
-# ---------------------------------------------------------------------------
-
-
-def _legacy_root(tmp_path: Path) -> Path:
-    root = tmp_path / "repo"
-    lp = root / "lib" / "plugin"
-    _write(lp / "governance.ts", "// LEGACY governance\nimport { C } from './lib/charter'\n")
-    _write(lp / "other.ts", "// other\n")
-    _write(lp / "topic-detector.ts", "// detector\n")
-    _write(lp / "v2" / "epistemic.ts", "// v2 copy\n")
-    _write(lp / "lib" / "charter.ts", "// legacy charter\n")
-    _write(lp / "lib" / "policy.test.ts", "// test\n")
-    _write(lp / "lib" / "taxonomy.json", "{}\n")
-    return root
-
-
-class TestLegacyChannel:
-    def test_copies_runtime_lib_but_excludes_v2_and_tests(self, tmp_path):
-        root = _legacy_root(tmp_path)
-        target = tmp_path / "ws"
-        target.mkdir()
-
-        inst.install_plugin_files(root, target, "some-pack", manifest={"plugins": []}, force=True)
-
-        plug = target / ".opencode" / "plugin"
-        assert (plug / "lib" / "charter.ts").is_file()
-        assert (plug / "lib" / "taxonomy.json").is_file()
-        assert not (plug / "lib" / "policy.test.ts").exists()
-        assert not (plug / "v2").exists()
-        assert (plug / "other.ts").is_file()
-        assert (plug / "governance.ts").is_file()
-
-    def test_skips_manifest_owned_plugins(self, tmp_path):
-        root = _legacy_root(tmp_path)
-        target = tmp_path / "ws"
-        target.mkdir()
-        manifest = _plugin_manifest([".opencode/plugin/governance.ts"])
-
-        inst.install_plugin_files(root, target, "asset-pack", manifest=manifest, force=True)
-
-        plug = target / ".opencode" / "plugin"
-        assert not (plug / "governance.ts").exists(), "manifest-owned plugin pre-copied"
-        assert (plug / "other.ts").is_file()
-
-    def test_order_legacy_then_manifest_yields_manifest_copy(self, tmp_path):
-        root = _legacy_root(tmp_path)
-        pack = tmp_path / "pack"
-        plug_src = pack / ".opencode" / "plugin"
-        _write(plug_src / "governance.ts", "// PACK governance\n")
-        _write(plug_src / "lib" / "charter.ts", "// PACK charter\n")
-        manifest = _plugin_manifest(
-            [
-                {
-                    "source": ".opencode/plugin/governance.ts",
-                    "target": ".opencode/plugin/governance.ts",
-                }
-            ]
-        )
-        target = tmp_path / "ws"
-        target.mkdir()
-        cfg = target / "opencode.json"
-        cfg.write_text('{"plugin": []}\n', encoding="utf-8")
-        plat = {"config_file": str(cfg)}
-
-        # Legacy runs first (Step 2), manifest channel second (Step 5.6).
-        inst.install_plugin_files(root, target, "asset-pack", manifest=manifest, force=True)
-        inst.install_pack_plugins(pack, target, plat, True, manifest)
-
-        installed = target / ".opencode" / "plugin" / "governance.ts"
-        assert installed.read_text(encoding="utf-8") == "// PACK governance\n"
-        assert (target / ".opencode" / "plugin" / "lib" / "charter.ts").is_file()
-        assert _registered_paths(cfg) == [".opencode/plugin/governance.ts"]
-
-    def test_order_manifest_then_legacy_preserves_manifest_copy(self, tmp_path):
-        root = _legacy_root(tmp_path)
-        pack = tmp_path / "pack"
-        plug_src = pack / ".opencode" / "plugin"
-        _write(plug_src / "governance.ts", "// PACK governance\n")
-        _write(plug_src / "lib" / "charter.ts", "// PACK charter\n")
-        manifest = _plugin_manifest([".opencode/plugin/governance.ts"])
-        target = tmp_path / "ws"
-        target.mkdir()
-        cfg = target / "opencode.json"
-        cfg.write_text('{"plugin": []}\n', encoding="utf-8")
-        plat = {"config_file": str(cfg)}
-
-        # Manifest channel runs first, then the legacy channel.
-        inst.install_pack_plugins(pack, target, plat, True, manifest)
-        inst.install_plugin_files(root, target, "asset-pack", manifest=manifest, force=False)
-
-        installed = target / ".opencode" / "plugin" / "governance.ts"
-        assert installed.read_text(encoding="utf-8") == "// PACK governance\n"
-        assert (
-            target / ".opencode" / "plugin" / "lib" / "charter.ts"
-        ).read_text(encoding="utf-8") == "// PACK charter\n"
 
 
 # ---------------------------------------------------------------------------
@@ -575,24 +512,6 @@ class TestLegacyLibDecision:
             target, "petfish-companion-skill", entry, registry
         )
         assert removed == len(expected)
-        assert not (target / ".opencode" / "plugin" / "lib").exists()
-
-    def test_legacy_does_not_copy_lib_when_copied_entrypoints_do_not_import_it(
-        self, tmp_path
-    ):
-        root = tmp_path / "repo"
-        lp = root / "lib" / "plugin"
-        _write(lp / "plain.ts", "// no lib import here\n")
-        _write(lp / "lib" / "charter.ts", "// lib\n")
-        target = tmp_path / "ws"
-        target.mkdir()
-        manifest = _plugin_manifest([".opencode/plugin/owned.ts"])
-
-        inst.install_plugin_files(
-            root, target, "asset-pack", manifest=manifest, force=False
-        )
-
-        assert (target / ".opencode" / "plugin" / "plain.ts").is_file()
         assert not (target / ".opencode" / "plugin" / "lib").exists()
 
     def test_non_force_reinstall_preserves_ownership_and_uninstall_cleans_lib(

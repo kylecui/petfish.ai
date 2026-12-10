@@ -16,7 +16,7 @@
       "global": {
         "skills_dir": "~/.config/opencode/skills",
         "commands_dir": "~/.config/opencode/commands",
-        "agents_dir": null,
+        "agents_dir": "~/.config/opencode/agents",
         "config_file": null,
         "instructions_file": null
       },
