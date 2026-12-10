@@ -20,12 +20,18 @@
 import type { Plugin } from "@opencode-ai/plugin"
 import { readFile, readdir } from "node:fs/promises"
 import { join } from "node:path"
+import { injectBlock, stripBlock } from "./lib/inject"
 
 type Mode = "all" | "smart" | "auto"
 
 const RULES_DIR = ".opencode/agents-rules"
 const FISH_TRAIL_DIR = ".petfish/fish-trail"
 const AUTO_THRESHOLD_TOKENS = 30_000
+
+// Idempotent injection slot (D57): strip the previous marked block, then append
+// the current one. Markers cannot occur in user text.
+const RULES_START = "<!-- petfish-plugin:system-prompt-rules:start -->"
+const RULES_END = "<!-- petfish-plugin:system-prompt-rules:end -->"
 
 // CJK regex: CJK Unified Ideographs, Extension A, Hangul, Hiragana/Katakana
 const CJK_RE = /[\u4e00-\u9fff\u3400-\u4dbf\uac00-\ud7af\u3040-\u30ff]/g
@@ -114,6 +120,10 @@ async function injectSmartRules(
   rulesCache: Map<string, string>,
   output: { system: string[] },
 ): Promise<void> {
+  // P5: this path returns early when no topic matches; remove the previous
+  // smart/all block first so an obsolete block never survives on the early return.
+  stripBlock(output.system, RULES_START, RULES_END)
+
   const registryPath = join(directory, FISH_TRAIL_DIR, "topic-registry.json")
   const registry = await readJSON<TopicRegistry>(registryPath)
   if (!registry?.active_topic) return
@@ -140,7 +150,7 @@ async function injectSmartRules(
     if (content) sections.push(content)
   }
 
-  output.system.push(sections.join("\n"))
+  injectBlock(output.system, RULES_START, RULES_END, sections.join("\n"))
 }
 
 const plugin: Plugin = async ({ directory }, options) => {
@@ -212,7 +222,7 @@ const plugin: Plugin = async ({ directory }, options) => {
       }
 
       // "all" and "auto" (no fallback) modes: inject everything
-      output.system.push(allRulesContent)
+      injectBlock(output.system, RULES_START, RULES_END, allRulesContent)
 
       // Auto mode advisory: warn once when rules exceed threshold
       if (mode === "auto" && !autoAdvisoryLogged && estimatedTokens > AUTO_THRESHOLD_TOKENS) {

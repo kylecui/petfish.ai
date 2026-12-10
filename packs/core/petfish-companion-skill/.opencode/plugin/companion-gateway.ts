@@ -24,6 +24,7 @@
 import type { Plugin } from "@opencode-ai/plugin"
 import { readFile, writeFile, mkdir, readdir, stat } from "node:fs/promises"
 import { join } from "node:path"
+import { injectBlock } from "./lib/inject"
 
 interface PluginMessage {
   info: { role: string }
@@ -41,6 +42,11 @@ interface GatewayOptions {
 }
 
 const GATEWAY_STATE_DIR = ".petfish/gateway"
+
+// Idempotent injection slot (D57): strip the previous marked block, then append
+// the current one. Markers cannot occur in user text.
+const GATEWAY_START = "<!-- petfish-plugin:companion-gateway:start -->"
+const GATEWAY_END = "<!-- petfish-plugin:companion-gateway:end -->"
 
 // ---------------------------------------------------------------------------
 // Failure patterns for Step 1.5 (mirrors catalog_query.py FAILURE_SIGNALS)
@@ -610,7 +616,7 @@ const plugin: Plugin = async ({ directory }, options) => {
           `**Web-Grounding**: For library/framework/API questions, use context7 or web-search-prime BEFORE answering from training data. Cite sources for factual claims.\n`
         )
 
-        output.system.push(sections.join(""))
+        injectBlock(output.system, GATEWAY_START, GATEWAY_END, sections.join(""))
       } catch {
         // Graceful degradation — never break the session
       }

@@ -26,6 +26,12 @@ import {
   markReset,
   update,
 } from "./lib/thrash"
+import { injectBlock } from "./lib/inject"
+
+// Idempotent injection slot (P6): strip the previous marked escalation block,
+// then append the current one. Markers cannot occur in user text.
+const EPISTEMIC_START = "<!-- petfish-plugin:epistemic:start -->"
+const EPISTEMIC_END = "<!-- petfish-plugin:epistemic:end -->"
 
 async function appendJSONLine(directory: string, filename: string, entry: Record<string, unknown>): Promise<void> {
   try {
@@ -264,8 +270,7 @@ const plugin: Plugin = async ({ directory }) => {
         const pending = state.pendingEscalation
         if (!pending) return
         const hint = buildEscalationHint(pending.reasons)
-        const present = output.system.some((section) => section.includes("<petfish-epistemic-escalation>"))
-        if (!present) output.system.push(hint)
+        injectBlock(output.system, EPISTEMIC_START, EPISTEMIC_END, hint)
         state.pendingEscalation = null
       } catch {
         // Escalation text is advisory; injection failures are non-fatal.

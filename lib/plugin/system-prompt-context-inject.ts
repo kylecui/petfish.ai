@@ -65,6 +65,13 @@ import type { Plugin } from "@opencode-ai/plugin"
 import { readFile, readdir, writeFile, mkdir, open, appendFile, stat, rename } from "node:fs/promises"
 import { join } from "node:path"
 import { execSync } from "node:child_process"
+import { injectBlock } from "./lib/inject"
+
+// Idempotent injection slot (D57): strip the previous marked system block, then
+// append the current one (cold-start or Layer B). Markers cannot occur in user
+// text. Layer B's Active Focus lives in the user-message prefix, not here.
+const CONTEXT_START = "<!-- petfish-plugin:system-prompt-context-inject:start -->"
+const CONTEXT_END = "<!-- petfish-plugin:system-prompt-context-inject:end -->"
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // Cache-stable Memory Blocks (#164) + Reflective Compression (#166)
@@ -2006,7 +2013,7 @@ const plugin: Plugin = async ({ directory, client, serverUrl }, options) => {
         }
         // Inject a minimal cold-start block so the model knows MCP tools exist
         // #166: Reflective compression — compact cold-start block
-        output.system.push([
+        injectBlock(output.system, CONTEXT_START, CONTEXT_END, [
           "## Topics",
           "No active topic. Use `topic_create` to start.",
           "[disk]",
@@ -2183,11 +2190,11 @@ const plugin: Plugin = async ({ directory, client, serverUrl }, options) => {
       const layerBHash = simpleHash(layerBBlock)
       const layerBChanged = !prevState || (prevState.layerBHash ?? "") !== layerBHash
       if (layerBChanged) {
-        output.system.push(layerBBlock)
+        injectBlock(output.system, CONTEXT_START, CONTEXT_END, layerBBlock)
       } else {
         // Re-push the stored stable block to keep system prompt consistent.
         // Using the persisted string guarantees byte-identical content.
-        output.system.push(prevState!.layerBBlock ?? layerBBlock)
+        injectBlock(output.system, CONTEXT_START, CONTEXT_END, prevState!.layerBBlock ?? layerBBlock)
         _log("Layer B cache HIT — skipping push, reusing stored block")
       }
 

@@ -12,10 +12,18 @@ import { checkPolicy, isReadTool } from "./lib/policy"
 import { buildRoutingHint } from "./lib/routing"
 import { writeHeartbeat } from "./lib/runtime"
 import { getSession, resetTurn } from "./lib/store"
+import { injectBlock } from "./lib/inject"
 
 interface GovernanceOptions {
   enabled?: boolean
 }
+
+// Idempotent injection slots (D57): strip the previous marked block, then
+// append the current one. Markers cannot occur in user text.
+const CHARTER_START = "<!-- petfish-plugin:governance-charter:start -->"
+const CHARTER_END = "<!-- petfish-plugin:governance-charter:end -->"
+const ROUTING_START = "<!-- petfish-plugin:governance-routing:start -->"
+const ROUTING_END = "<!-- petfish-plugin:governance-routing:end -->"
 
 /**
  * Normalize an agent slug for role matching. OmO names primary agents in the
@@ -91,12 +99,10 @@ const plugin: Plugin = async ({ directory }, options) => {
         if (!isOrchestrator(state.agent, config)) return
 
         // Deterministic order: byte-stable charter, then mode routing hint.
-        const hasCharter = output.system.some((section) => section.includes("<petfish-governance-charter>"))
-        if (!hasCharter) output.system.push(CHARTER)
+        injectBlock(output.system, CHARTER_START, CHARTER_END, CHARTER)
 
         const routingHint = buildRoutingHint({ depth: config.depth, rigor: config.rigor })
-        const hasRouting = output.system.some((section) => section === routingHint)
-        if (!hasRouting) output.system.push(routingHint)
+        injectBlock(output.system, ROUTING_START, ROUTING_END, routingHint)
       } catch {
         // Graceful degradation — never break the session.
       }
