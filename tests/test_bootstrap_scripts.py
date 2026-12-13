@@ -34,6 +34,25 @@ INVALID_BRANCH_REFS = ["..", "/leading", "trailing/", "bad ref", "a..b"]
 # Runtime discovery / skip markers
 # ---------------------------------------------------------------------------
 
+# POSIX sh case gating: on Linux/macOS the discovered sh/bash runs normally.
+# On Windows the cases are opt-in via PETFISh_TEST_POSIX_SH=1 because Git for
+# Windows' sh.exe prepends /mingw64/bin:/usr/bin to PATH; if that mingw64/bin
+# holds a real curl.exe, it shadows the stubbed curl and can reach the network.
+# Such a shell is skipped even when the opt-in is set.
+PETFISH_POSIX_SH_ENV = "PETFISh_TEST_POSIX_SH"
+WINDOWS_POSIX_SH_SKIP = (
+    "POSIX sh cases run on Linux and macOS; on Windows they need "
+    "PETFISh_TEST_POSIX_SH=1 and a POSIX sh whose wrapper does not shadow "
+    "the stubbed tools"
+)
+GIT_MINGW_SHADOW_SKIP = (
+    "POSIX sh cases skipped: this Git for Windows sh.exe prepends "
+    "mingw64\\bin to PATH, where a real curl.exe shadows the stubbed curl"
+)
+NO_POSIX_SH_SKIP = (
+    "No usable POSIX sh on PATH (WSL bash excluded); sh cases run on Linux/macOS"
+)
+
 
 def _find_posix_sh() -> str | None:
     """Return a usable POSIX shell, or None.
@@ -53,8 +72,29 @@ def _find_posix_sh() -> str | None:
     return None
 
 
+def _git_mingw_shadow_curl(sh_path: str) -> Path | None:
+    """Return ``mingw64/bin/curl.exe`` when a Git for Windows shell shadows it."""
+    resolved = Path(sh_path).resolve()
+    for parent in resolved.parents:
+        cand = parent / "mingw64" / "bin" / "curl.exe"
+        if cand.is_file():
+            return cand
+    return None
+
+
 IS_WINDOWS = os.name == "nt"
 POSIX_SH = _find_posix_sh()
+if IS_WINDOWS:
+    if os.environ.get(PETFISH_POSIX_SH_ENV) != "1":
+        POSIX_SH_SKIP_REASON = WINDOWS_POSIX_SH_SKIP
+    elif POSIX_SH is None:
+        POSIX_SH_SKIP_REASON = NO_POSIX_SH_SKIP
+    elif _git_mingw_shadow_curl(POSIX_SH) is not None:
+        POSIX_SH_SKIP_REASON = GIT_MINGW_SHADOW_SKIP
+    else:
+        POSIX_SH_SKIP_REASON = None
+else:
+    POSIX_SH_SKIP_REASON = None if POSIX_SH is not None else NO_POSIX_SH_SKIP
 # The PowerShell cases create a .cmd shim and use Windows paths; on WSL,
 # shutil.which("powershell.exe") resolves through interop but cannot run them.
 PWSH = shutil.which("pwsh") if IS_WINDOWS else None
@@ -65,8 +105,8 @@ POWERSHELL5 = (
 )
 
 requires_sh = pytest.mark.skipif(
-    POSIX_SH is None,
-    reason="No usable POSIX sh on PATH (WSL bash excluded); sh cases run on Linux/macOS",
+    POSIX_SH_SKIP_REASON is not None,
+    reason=POSIX_SH_SKIP_REASON or "",
 )
 requires_pwsh = pytest.mark.skipif(PWSH is None, reason="pwsh (PowerShell 7) not available")
 requires_powershell5 = pytest.mark.skipif(

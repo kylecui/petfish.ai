@@ -1196,3 +1196,46 @@ def test_x2_boolean_claim_never_writes_true(tmp_path, monkeypatch, scope):
     assert data.get("default_agent") != "True"
     assert "True" not in json.dumps(data)
 
+
+# ===========================================================================
+# Regression — the hardcoded platform fallback must equal platforms.json and
+# must still deploy agents when install.py runs without platforms.json beside
+# it (one-command install / ``uv run https://.../install.py``).
+# ===========================================================================
+
+
+def test_hardcoded_platforms_equal_platforms_json():
+    repo_root = Path(__file__).resolve().parents[1]
+    file_data = json.loads((repo_root / "platforms.json").read_text(encoding="utf-8"))
+    assert inst.HARDCODED_PLATFORMS["platforms"] == file_data["platforms"]
+
+
+def test_global_install_without_platforms_json_deploys_agents(tmp_path, monkeypatch):
+    home, cwd = _home_cwd(tmp_path)
+    _fake_uv(home)
+
+    pack = inst.find_pack_dir("petfish-companion-skill")
+    assert pack is not None
+
+    # One-command install: install.py alone in a temp dir with no platforms.json
+    # beside it, so load_platforms() returns HARDCODED_PLATFORMS. A real temp
+    # SCRIPT_ROOT would also hide packs/ from --offline, so emulate just the
+    # no-platforms.json branch the code takes in that temporary directory.
+    fake_root = tmp_path / "script_root"
+    fake_root.mkdir()
+    assert not (fake_root / "platforms.json").exists()
+    monkeypatch.setattr(inst, "load_platforms", lambda: inst.HARDCODED_PLATFORMS)
+    _patch_pack(monkeypatch, pack)
+
+    assert _install(monkeypatch, tmp_path, home, cwd) == 0
+
+    root = _global_root(home)
+    manifest = inst.load_manifest(pack) or {}
+    agents = [
+        a.get("name") if isinstance(a, dict) else a
+        for a in manifest.get("agents") or []
+    ]
+    assert agents, "companion pack must declare agents"
+    for agent in agents:
+        assert (root / "agents" / f"{agent}.md").is_file(), agent
+

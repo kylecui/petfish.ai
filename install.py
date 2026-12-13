@@ -337,7 +337,7 @@ HARDCODED_PLATFORMS: dict = {
             "global": {
                 "skills_dir": "~/.config/opencode/skills",
                 "commands_dir": "~/.config/opencode/commands",
-                "agents_dir": None,
+                "agents_dir": "~/.config/opencode/agents",
                 "config_file": None,
                 "instructions_file": None,
             },
@@ -371,7 +371,7 @@ HARDCODED_PLATFORMS: dict = {
                 "target": "CLAUDE.md",
                 "method": "rename_with_header",
             },
-            "notes": "SKILL.md format is fully compatible with OpenCode.",
+            "notes": "SKILL.md format is fully compatible with OpenCode. Instructions file differs (CLAUDE.md vs AGENTS.md).",
         },
         "codex": {
             "display_name": "Codex",
@@ -393,7 +393,7 @@ HARDCODED_PLATFORMS: dict = {
             "skill_format": "SKILL.md",
             "detect_markers": [".codex"],
             "instructions_merge_strategy": "marker_based",
-            "notes": "Uses AGENTS.md natively.",
+            "notes": "Uses AGENTS.md natively. Skills go to .agents/skills/ (shared universal path). No commands dir — uses skills with user-invocable frontmatter.",
         },
         "cursor": {
             "display_name": "Cursor",
@@ -421,7 +421,7 @@ HARDCODED_PLATFORMS: dict = {
                 "method": "wrap_as_mdc",
             },
             "condense": {"max_tokens": 8000},
-            "notes": "Supports SKILL.md natively.",
+            "notes": "Supports SKILL.md natively. Instructions translated to .mdc format in rules/ dir. No global skill path — project-level only.",
         },
         "copilot": {
             "display_name": "GitHub Copilot",
@@ -448,7 +448,7 @@ HARDCODED_PLATFORMS: dict = {
                 "target": ".github/copilot-instructions.md",
                 "method": "rename_with_header",
             },
-            "notes": "Supports SKILL.md under .github/skills/.",
+            "notes": "Supports SKILL.md under .github/skills/. Instructions go to .github/copilot-instructions.md. No global skill support — project and org level only.",
         },
         "windsurf": {
             "display_name": "Windsurf",
@@ -476,7 +476,7 @@ HARDCODED_PLATFORMS: dict = {
                 "method": "rename_with_header",
             },
             "condense": {"max_tokens": 6000},
-            "notes": "Supports SKILL.md under .windsurf/skills/.",
+            "notes": "Supports SKILL.md under .windsurf/skills/. Instructions file is .windsurfrules at project root.",
         },
         "antigravity": {
             "display_name": "Antigravity",
@@ -498,7 +498,7 @@ HARDCODED_PLATFORMS: dict = {
             "skill_format": "SKILL.md",
             "detect_markers": [".agents", "GEMINI.md"],
             "instructions_merge_strategy": "marker_based",
-            "notes": "Google Gemini-based platform.",
+            "notes": "Google Gemini-based platform. Uses .agents/ universal path.",
         },
         "universal": {
             "display_name": "Universal (cross-platform)",
@@ -520,7 +520,7 @@ HARDCODED_PLATFORMS: dict = {
             "skill_format": "SKILL.md",
             "detect_markers": [],
             "instructions_merge_strategy": "marker_based",
-            "notes": "Fallback cross-platform path.",
+            "notes": "Fallback cross-platform path (.agents/skills/ + AGENTS.md). Recognized by Codex, Antigravity, and several other tools.",
         },
     },
     "platform_groups": {
