@@ -861,8 +861,32 @@ def check_installed_payload() -> "tuple[bool, str]":
                 roundtrip_problems.append(
                     f"uninstall left owned agent: .opencode/agents/{name}.md"
                 )
-        if (tmp_roundtrip / ".opencode" / "plugin" / "lib").exists():
-            roundtrip_problems.append("uninstall left .opencode/plugin/lib/")
+        companion_plugin_names: list[str] = []
+        for entry in json.loads(
+            Path(COMPANION_MANIFEST).read_text(encoding="utf-8")
+        ).get("plugins") or []:
+            if isinstance(entry, str):
+                rel = entry
+            elif isinstance(entry, dict):
+                rel = (
+                    entry.get("target") or entry.get("source")
+                    or entry.get("path") or entry.get("src")
+                )
+            else:
+                rel = None
+            if isinstance(rel, str) and rel:
+                companion_plugin_names.append(Path(rel).name)
+        for name in companion_plugin_names:
+            if (tmp_roundtrip / ".opencode" / "plugin" / name).exists():
+                roundtrip_problems.append(
+                    f"uninstall left owned plugin: .opencode/plugin/{name}"
+                )
+        if not (tmp_roundtrip / ".opencode" / "plugin" / "system-prompt-rules.ts").is_file():
+            roundtrip_problems.append(
+                "uninstall removed shared plugin: .opencode/plugin/system-prompt-rules.ts"
+            )
+        if not (tmp_roundtrip / ".opencode" / "plugin" / "lib").exists():
+            roundtrip_problems.append("uninstall removed shared .opencode/plugin/lib/")
         if not sentinel_agent.is_file():
             roundtrip_problems.append("uninstall removed user sentinel: .opencode/agents/user-file.md")
         if not sentinel_plugin.is_file():
@@ -881,10 +905,43 @@ def check_installed_payload() -> "tuple[bool, str]":
                 print(f"    └─ {problem}")
             return False, detail
 
+        course_uninstall_cmd = [
+            sys.executable,
+            str(REPO_ROOT / "install.py"),
+            "--pack", "course",
+            "--uninstall",
+            "--platform", "opencode",
+            "--target", str(tmp_roundtrip),
+        ]
+        course_uninstall = run(
+            course_uninstall_cmd, cwd=REPO_ROOT, check=False, env=env
+        )
+        course_problems: list[str] = []
+        if course_uninstall.returncode != 0:
+            course_problems.append(
+                f"course uninstall exited {course_uninstall.returncode}: "
+                f"{_stderr_tail(course_uninstall)}"
+            )
+        if (tmp_roundtrip / ".opencode" / "plugin" / "system-prompt-rules.ts").exists():
+            course_problems.append(
+                "course uninstall left .opencode/plugin/system-prompt-rules.ts"
+            )
+        if (tmp_roundtrip / ".opencode" / "plugin" / "lib").exists():
+            course_problems.append("course uninstall left .opencode/plugin/lib/")
+        if course_problems:
+            for problem in course_problems:
+                failures.append(f"Installed payload: {problem}")
+            detail = "; ".join(course_problems)
+            print(f"  FAIL: {len(course_problems)} course uninstall issue(s):")
+            for problem in course_problems:
+                print(f"    └─ {problem}")
+            return False, detail
+
         detail = (
             f"{len(companion_agents)} companion + {len(course_agents)} course agents, "
             f"{lib_count} lib files, entrypoints registered, registry ownership matches; "
-            "uninstall round-trip preserved sentinels and the other pack"
+            "uninstall round-trip removed companion only (sentinels, course, rules and "
+            "lib kept), then removed course"
         )
         print(f"  PASS: {detail}")
         return True, detail

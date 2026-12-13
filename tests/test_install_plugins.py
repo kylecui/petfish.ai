@@ -592,3 +592,245 @@ class TestUninstallPluginAssets:
 
         assert removed == 0
         assert (target / ".opencode" / "plugin" / "lib" / "keep.ts").is_file()
+
+
+# ---------------------------------------------------------------------------
+# R5 — a pack whose manifest has no `plugins` channel must not install or claim
+# a plugin another pack owns through its manifest `plugins` channel.
+# ---------------------------------------------------------------------------
+_COMPANION_MANIFEST_PLUGINS = (
+    "companion-gateway.ts",
+    "governance.ts",
+    "epistemic.ts",
+    "model-router.ts",
+)
+
+
+def _plugin_dir(target: Path) -> Path:
+    return target / ".opencode" / "plugin"
+
+
+def _cross_pack_source_repo(tmp_path: Path) -> Path:
+    """A source tree with ``lib/plugin`` and ``packs/{core,optional}`` manifests.
+
+    ``petfish-companion-skill`` owns four plugins through its manifest; ``course``
+    and ``init`` declare no ``plugins`` field at all.
+    """
+    repo = tmp_path / "src_repo"
+    for name in _COMPANION_MANIFEST_PLUGINS:
+        _write(repo / "lib" / "plugin" / name, f"// {name}\n")
+    _write(
+        repo / "lib" / "plugin" / "system-prompt-rules.ts",
+        'import { inject } from "./lib/inject"\nexport const R = inject\n',
+    )
+    _write(repo / "lib" / "plugin" / "lib" / "inject.ts", "export const inject = 1\n")
+
+    comp = repo / "packs" / "core" / "petfish-companion-skill"
+    _write(
+        comp / "pack-manifest.json",
+        json.dumps(
+            {
+                "name": "petfish-companion-skill",
+                "version": "1.0.0",
+                "description": "synthetic companion",
+                "plugins": [f".opencode/plugin/{n}" for n in _COMPANION_MANIFEST_PLUGINS],
+                "skills": ["comp-skill"],
+                "agents": ["comp-agent"],
+            }
+        ),
+    )
+    _write(comp / ".opencode" / "skills" / "comp-skill" / "SKILL.md", "# comp\n")
+    _write(comp / ".opencode" / "agents" / "comp-agent.md", "comp agent\n")
+    for name in _COMPANION_MANIFEST_PLUGINS:
+        _write(comp / ".opencode" / "plugin" / name, f"// {name}\n")
+    _write(
+        comp / ".opencode" / "plugin" / "lib" / "inject.ts",
+        "export const inject = 1\n",
+    )
+
+    course = repo / "packs" / "optional" / "opencode-course-skills-pack"
+    _write(
+        course / "pack-manifest.json",
+        json.dumps(
+            {
+                "name": "opencode-course-skills-pack",
+                "version": "1.0.0",
+                "description": "synthetic course",
+                "skills": ["course-skill"],
+                "commands": ["course-cmd"],
+                "agents": ["course-agent"],
+            }
+        ),
+    )
+    _write(course / ".opencode" / "skills" / "course-skill" / "SKILL.md", "# course\n")
+    _write(course / ".opencode" / "commands" / "course-cmd.md", "# course cmd\n")
+    _write(course / ".opencode" / "agents" / "course-agent.md", "course agent\n")
+
+    init = repo / "packs" / "core" / "project-initializer-skill"
+    _write(
+        init / "pack-manifest.json",
+        json.dumps(
+            {
+                "name": "project-initializer-skill",
+                "version": "1.0.0",
+                "description": "synthetic init",
+                "skills": ["init-skill"],
+                "commands": ["init-cmd"],
+            }
+        ),
+    )
+    _write(init / ".opencode" / "skills" / "init-skill" / "SKILL.md", "# init\n")
+    _write(init / ".opencode" / "commands" / "init-cmd.md", "# init cmd\n")
+    return repo
+
+
+def _cross_pack_patch(monkeypatch, repo: Path) -> None:
+    packs: dict[str, Path] = {}
+    for sub in ("core", "optional"):
+        for child in (repo / "packs" / sub).iterdir():
+            manifest = child / "pack-manifest.json"
+            if manifest.is_file():
+                name = json.loads(manifest.read_text(encoding="utf-8"))["name"]
+                packs[name] = child
+    monkeypatch.setattr(inst, "SCRIPT_ROOT", repo)
+    monkeypatch.setattr(inst, "find_pack_dir_enhanced", lambda n, *a, **k: packs.get(n))
+    monkeypatch.setattr(inst, "find_pack_dir", lambda n, *a, **k: packs.get(n))
+
+
+def _cross_pack_workspace(tmp_path: Path):
+    target = tmp_path / "ws"
+    target.mkdir()
+    cfg = target / "opencode.json"
+    cfg.write_text('{"plugin": []}\n', encoding="utf-8")
+    plat = {
+        "skills_dir": target / ".opencode" / "skills",
+        "commands_dir": target / ".opencode" / "commands",
+        "agents_dir": target / ".opencode" / "agents",
+        "config_file": str(cfg),
+        "instructions_file": None,
+    }
+    reg_path = target / ".opencode" / "installed-packs.json"
+    registry = {"packs": {}, "version": "2.0"}
+    return target, plat, reg_path, registry
+
+
+def _cross_pack_install(monkeypatch, target, plat, reg_path, registry, name) -> None:
+    ok = inst.install_single_pack(
+        name, target, plat, True, reg_path, registry,
+        plat_name="opencode", platforms_data=None,
+    )
+    assert ok is True
+
+
+def _cross_pack_uninstall(monkeypatch, target, plat, name) -> int:
+    return inst.uninstall_pack(name, target, plat, {}, inst.SCRIPT_ROOT, offline=True)
+
+
+class TestCrossPackPluginOwnership:
+    def _two(self, tmp_path, monkeypatch, second: str):
+        repo = _cross_pack_source_repo(tmp_path)
+        _cross_pack_patch(monkeypatch, repo)
+        target, plat, reg_path, registry = _cross_pack_workspace(tmp_path)
+        _cross_pack_install(
+            monkeypatch, target, plat, reg_path, registry, "petfish-companion-skill"
+        )
+        _cross_pack_install(monkeypatch, target, plat, reg_path, registry, second)
+        return target, plat, reg_path, registry
+
+    # --- second pack: course ------------------------------------------------
+
+    def test_course_registry_excludes_companion_manifest_plugins(
+        self, tmp_path, monkeypatch
+    ):
+        _target, _plat, _reg_path, registry = self._two(
+            tmp_path, monkeypatch, "opencode-course-skills-pack"
+        )
+        entry = registry["packs"]["opencode-course-skills-pack"]
+        for plugin in _COMPANION_MANIFEST_PLUGINS:
+            rel = f".opencode/plugin/{plugin}"
+            assert rel not in entry.get("files", []), plugin
+            assert rel not in (entry.get("plugins") or []), plugin
+            assert rel not in (entry.get("plugin_assets") or []), plugin
+
+    def test_course_uninstall_companion_keeps_rules_and_lib(self, tmp_path, monkeypatch):
+        target, plat, reg_path, _registry = self._two(
+            tmp_path, monkeypatch, "opencode-course-skills-pack"
+        )
+        _cross_pack_uninstall(monkeypatch, target, plat, "petfish-companion-skill")
+
+        for plugin in _COMPANION_MANIFEST_PLUGINS:
+            assert not (_plugin_dir(target) / plugin).exists(), plugin
+        assert (_plugin_dir(target) / "system-prompt-rules.ts").is_file()
+        assert (_plugin_dir(target) / "lib" / "inject.ts").is_file()
+        course = inst.load_registry(reg_path)["packs"]["opencode-course-skills-pack"]
+        assert "course-skill" in (course.get("skills") or [])
+        assert (target / ".opencode" / "skills" / "course-skill" / "SKILL.md").is_file()
+
+    def test_course_uninstall_second_pack_removes_rules_and_lib(
+        self, tmp_path, monkeypatch
+    ):
+        target, plat, _reg_path, _registry = self._two(
+            tmp_path, monkeypatch, "opencode-course-skills-pack"
+        )
+        _cross_pack_uninstall(monkeypatch, target, plat, "petfish-companion-skill")
+        _cross_pack_uninstall(monkeypatch, target, plat, "opencode-course-skills-pack")
+
+        assert not (_plugin_dir(target) / "system-prompt-rules.ts").exists()
+        assert not (_plugin_dir(target) / "lib").exists()
+
+    def test_course_alone_has_no_companion_plugins(self, tmp_path, monkeypatch):
+        repo = _cross_pack_source_repo(tmp_path)
+        _cross_pack_patch(monkeypatch, repo)
+        target, plat, reg_path, registry = _cross_pack_workspace(tmp_path)
+        _cross_pack_install(
+            monkeypatch, target, plat, reg_path, registry, "opencode-course-skills-pack"
+        )
+
+        for plugin in _COMPANION_MANIFEST_PLUGINS:
+            assert not (_plugin_dir(target) / plugin).exists(), plugin
+        assert (_plugin_dir(target) / "system-prompt-rules.ts").is_file()
+
+    # --- second pack: init (not an L1 pack; ships no plugins) ---------------
+
+    def test_init_registry_has_no_plugin_files(self, tmp_path, monkeypatch):
+        _target, _plat, _reg_path, registry = self._two(
+            tmp_path, monkeypatch, "project-initializer-skill"
+        )
+        entry = registry["packs"]["project-initializer-skill"]
+        assert [
+            p for p in entry.get("files", []) if p.startswith(".opencode/plugin/")
+        ] == []
+        assert (entry.get("plugins") or []) == []
+        assert (entry.get("plugin_assets") or []) == []
+
+    def test_init_alone_creates_no_plugin_dir(self, tmp_path, monkeypatch):
+        repo = _cross_pack_source_repo(tmp_path)
+        _cross_pack_patch(monkeypatch, repo)
+        target, plat, reg_path, registry = _cross_pack_workspace(tmp_path)
+        _cross_pack_install(
+            monkeypatch, target, plat, reg_path, registry, "project-initializer-skill"
+        )
+
+        assert not _plugin_dir(target).exists()
+
+    def test_init_survives_companion_uninstall_without_plugins(
+        self, tmp_path, monkeypatch
+    ):
+        target, plat, _reg_path, _registry = self._two(
+            tmp_path, monkeypatch, "project-initializer-skill"
+        )
+        _cross_pack_uninstall(monkeypatch, target, plat, "petfish-companion-skill")
+
+        assert not _plugin_dir(target).exists()
+        assert (target / ".opencode" / "skills" / "init-skill" / "SKILL.md").is_file()
+        assert (target / ".opencode" / "commands" / "init-cmd.md").is_file()
+
+    def test_init_uninstall_removes_its_own_files(self, tmp_path, monkeypatch):
+        target, plat, _reg_path, _registry = self._two(
+            tmp_path, monkeypatch, "project-initializer-skill"
+        )
+        _cross_pack_uninstall(monkeypatch, target, plat, "petfish-companion-skill")
+        _cross_pack_uninstall(monkeypatch, target, plat, "project-initializer-skill")
+
+        assert not (target / ".opencode" / "skills" / "init-skill").exists()
+        assert not (target / ".opencode" / "commands" / "init-cmd.md").exists()

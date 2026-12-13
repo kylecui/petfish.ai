@@ -3591,19 +3591,72 @@ def _resolve_src_plugin_dir(source_root: Path) -> Path | None:
     return None
 
 
+def _foreign_manifest_plugin_basenames(
+    src_plugin_dir: Path, pack_name: str
+) -> "set[str] | None":
+    """Plugin basenames other packs own through the manifest ``plugins`` channel.
+
+    Derived from the pack manifests in the same source tree as *src_plugin_dir*
+    (``<tree>/lib/plugin`` -> ``<tree>/packs/{core,optional}/*/pack-manifest.json``).
+    Returns ``None`` when no manifests can be read; the caller then treats every
+    non-topic plugin as foreign.
+    """
+    src_plugin_dir = Path(src_plugin_dir)
+    tree_root = src_plugin_dir.parent.parent
+    names: "set[str]" = set()
+    found = False
+    for subdir in ("core", "optional"):
+        base = tree_root / "packs" / subdir
+        if not base.is_dir():
+            continue
+        for child in sorted(base.iterdir()):
+            manifest_file = child / "pack-manifest.json"
+            if not manifest_file.is_file():
+                continue
+            try:
+                data = json.loads(manifest_file.read_text(encoding="utf-8"))
+            except (json.JSONDecodeError, OSError):
+                continue
+            if not isinstance(data, dict):
+                continue
+            found = True
+            if data.get("name") == pack_name or child.name == pack_name:
+                continue
+            names |= manifest_plugin_basenames(data)
+    return names if found else None
+
+
 def _legacy_entrypoints(src_plugin_dir: Path, pack_name: str, manifest: dict | None) -> list[Path]:
-    """The ``lib/plugin/*.ts`` entrypoints the legacy channel would copy."""
+    """The ``lib/plugin/*.ts`` entrypoints the legacy channel would copy.
+
+    A pack without a manifest ``plugins`` channel must not claim a plugin that
+    another pack owns through its manifest, so those foreign basenames are
+    excluded. Packs that declare plugins keep today's behaviour. With no
+    readable manifests, every non-topic plugin is treated as foreign (the
+    canonical ``system-prompt-rules.ts`` entrypoint still ships).
+    """
     src_plugin_dir = Path(src_plugin_dir)
     manifest_owned = manifest_plugin_basenames(manifest)
+    foreign_owned: "set[str] | None" = (
+        set()
+        if manifest_owned
+        else _foreign_manifest_plugin_basenames(src_plugin_dir, pack_name)
+    )
     out: list[Path] = []
     for src in sorted(src_plugin_dir.glob("*.ts")):
         if not src.is_file():
             continue
         if src.name == "topic-detector.ts":
             continue
-        if src.name in TOPIC_PLUGIN_FILES and pack_name != "fish-trail":
+        is_topic = src.name in TOPIC_PLUGIN_FILES
+        if is_topic and pack_name != "fish-trail":
             continue
         if src.name in manifest_owned:
+            continue
+        if foreign_owned is None:
+            if not is_topic and src.name != "system-prompt-rules.ts":
+                continue
+        elif src.name in foreign_owned:
             continue
         out.append(src)
     return out
