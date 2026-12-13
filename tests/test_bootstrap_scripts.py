@@ -22,6 +22,13 @@ BOOTSTRAP_PS1 = REPO_ROOT / "bootstrap.ps1"
 
 VALID_INSTALL_STUB = "# /// script\n# test stub installer\ndef main():\n    return 0\n"
 
+BRANCH_REF = "dev-branch"
+MASTER_INSTALL_PY_URL = "https://raw.githubusercontent.com/kylecui/petfish.ai/master/install.py"
+BRANCH_INSTALL_PY_URL = (
+    f"https://raw.githubusercontent.com/kylecui/petfish.ai/{BRANCH_REF}/install.py"
+)
+INVALID_BRANCH_REFS = ["..", "/leading", "trailing/", "bad ref", "a..b"]
+
 
 # ---------------------------------------------------------------------------
 # Runtime discovery / skip markers
@@ -46,9 +53,16 @@ def _find_posix_sh() -> str | None:
     return None
 
 
+IS_WINDOWS = os.name == "nt"
 POSIX_SH = _find_posix_sh()
-PWSH = shutil.which("pwsh")
-POWERSHELL5 = shutil.which("powershell") or shutil.which("powershell.exe")
+# The PowerShell cases create a .cmd shim and use Windows paths; on WSL,
+# shutil.which("powershell.exe") resolves through interop but cannot run them.
+PWSH = shutil.which("pwsh") if IS_WINDOWS else None
+POWERSHELL5 = (
+    (shutil.which("powershell") or shutil.which("powershell.exe"))
+    if IS_WINDOWS
+    else None
+)
 
 requires_sh = pytest.mark.skipif(
     POSIX_SH is None,
@@ -128,7 +142,7 @@ case "$url" in
   *mirror.ghproxy.com*)
     if [ "${FAKE_GHPROXY_OK:-0}" = "1" ]; then serve_py; exit 0; fi
     exit 22 ;;
-  *petfish.ai*master/install.py*)
+  *petfish.ai*/install.py*)
     if [ "${FAKE_PRIMARY_OK:-0}" = "1" ]; then serve_py; exit 0; fi
     exit 22 ;;
   *)
@@ -182,7 +196,7 @@ FAKE_CURL_CMD = "\r\n".join(
         '    >>"!pfOut!" echo # test stub installer',
         "    exit /b 0",
         "  )",
-        "  exit /b 22",
+        "  goto :pfFail",
         ")",
         'set "pfTmp=!pfUrl:mirror.ghproxy.com=!"',
         'if not "!pfTmp!"=="!pfUrl!" (',
@@ -191,13 +205,17 @@ FAKE_CURL_CMD = "\r\n".join(
         '    >>"!pfOut!" echo # test stub installer',
         "    exit /b 0",
         "  )",
-        "  exit /b 22",
+        "  goto :pfFail",
         ")",
         'if "%FAKE_PRIMARY_OK%"=="1" (',
         '  >"!pfOut!" echo # /// script',
         '  >>"!pfOut!" echo # test stub installer',
         "  exit /b 0",
         ")",
+        "goto :pfFail",
+        "",
+        ":pfFail",
+        'if not "!pfOut!"=="" >"!pfOut!" echo.',
         "exit /b 22",
         "",
     ]
@@ -209,7 +227,10 @@ MATRIX_CASES = [
     (["--pack=x"], ["--pack=x"]),
     (["-p", "x"], ["-p", "x"]),
     (["--pack", "x", "--default-agent", "sisyphus"], ["--pack", "x", "--default-agent", "sisyphus"]),
-    (["--upgrade"], ["--upgrade", "--pack", "companion"]),
+    (["--upgrade"], ["--upgrade"]),
+    (["--uninstall"], ["--uninstall"]),
+    (["--upgrade", "--pack", "x"], ["--upgrade", "--pack", "x"]),
+    (["--list"], ["--list"]),
     (["--help"], ["--help"]),
     ([], ["--pack", "companion"]),
     (["--target", "some dir"], ["--target", "some dir", "--pack", "companion"]),
@@ -283,7 +304,7 @@ def _run_sh(args, env: dict) -> subprocess.CompletedProcess:
 # ---------------------------------------------------------------------------
 
 
-def _make_ps_sandbox(tmp_path: Path) -> dict:
+def _make_ps_sandbox(tmp_path: Path, with_uv: bool = True) -> dict:
     box = tmp_path / "psbox"
     binp = box / "bin"
     home = box / "home"
@@ -295,15 +316,16 @@ def _make_ps_sandbox(tmp_path: Path) -> dict:
     # so "--pack=x" is not mangled by cmd's argument tokenizer and exit codes
     # still propagate. The wrapper needs an absolute PowerShell path because
     # the test PATH is deliberately restricted to bin + System32.
-    server_ps = PWSH or POWERSHELL5
-    uv_cmd = (
-        "@echo off\r\n"
-        'setlocal\r\n'
-        f'"{server_ps}" -NoProfile -ExecutionPolicy Bypass -File "%~dp0uvfake.ps1" %*\r\n'
-        "exit /b %ERRORLEVEL%\r\n"
-    )
-    (binp / "uv.cmd").write_text(uv_cmd, encoding="utf-8", newline="")
-    (binp / "uvfake.ps1").write_text(FAKE_UV_PS1, encoding="utf-8")
+    if with_uv:
+        server_ps = PWSH or POWERSHELL5
+        uv_cmd = (
+            "@echo off\r\n"
+            'setlocal\r\n'
+            f'"{server_ps}" -NoProfile -ExecutionPolicy Bypass -File "%~dp0uvfake.ps1" %*\r\n'
+            "exit /b %ERRORLEVEL%\r\n"
+        )
+        (binp / "uv.cmd").write_text(uv_cmd, encoding="utf-8", newline="")
+        (binp / "uvfake.ps1").write_text(FAKE_UV_PS1, encoding="utf-8")
     (binp / "curl.cmd").write_text(FAKE_CURL_CMD, encoding="utf-8", newline="")
     return {
         "bin": binp,
@@ -348,6 +370,40 @@ def _run_ps(exe: str, args, env: dict) -> subprocess.CompletedProcess:
         errors="replace",
         timeout=180,
     )
+
+
+PS_EXES = [p for p in (PWSH, POWERSHELL5) if p]
+PS_EXE_IDS = [Path(p).name for p in PS_EXES]
+requires_ps_hosts = pytest.mark.skipif(
+    not PS_EXES, reason="No PowerShell host available"
+)
+
+
+def _run_ps_cmd(exe: str, cmd: str, env: dict) -> subprocess.CompletedProcess:
+    """Run a raw -Command string in a child PowerShell (as a user would)."""
+    assert BOOTSTRAP_PS1.exists(), "bootstrap.ps1 is missing"
+    return subprocess.run(
+        [exe, "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", cmd],
+        env=env,
+        capture_output=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=180,
+    )
+
+
+def _scriptblock_cmd(args_literal: str) -> str:
+    """The documented one-liner form, reading the local script into a scriptblock."""
+    return (
+        "$pfSrc = Get-Content -Raw -LiteralPath '" + str(BOOTSTRAP_PS1) + "';"
+        "$pfSb = [scriptblock]::Create($pfSrc);"
+        "& $pfSb " + args_literal
+    )
+
+
+def _direct_cmd(args_literal: str) -> str:
+    """The direct call form: & <script> <args>."""
+    return "& '" + str(BOOTSTRAP_PS1) + "' " + args_literal
 
 
 # ---------------------------------------------------------------------------
@@ -661,6 +717,420 @@ def test_ps1_powershell51_smoke(tmp_path):
     args = _read_lines(box["uv_log"])
     assert args[:3] == ["run", str(install_py), "--global"]
     assert "--help" in args
+
+
+# ===========================================================================
+# Unit A: --branch REF
+# ===========================================================================
+
+
+@requires_sh
+def test_sh_branch_selects_install_py_url(tmp_path):
+    box = _make_sh_sandbox(tmp_path)
+    _add_uv_to_path(box)
+    env = _sh_env(box, FAKE_PRIMARY_OK="1")
+
+    r = _run_sh(["--branch", BRANCH_REF], env)
+
+    assert r.returncode == 0, (r.stdout, r.stderr)
+    assert _read_lines(box["curl_log"]) == [BRANCH_INSTALL_PY_URL]
+    args = _read_lines(box["uv_log"])
+    assert args[:3] == ["run", args[1], "--global"]
+    assert args[3:5] == ["--branch", BRANCH_REF]
+    assert args[-2:] == ["--pack", "companion"]
+
+
+@requires_sh
+def test_sh_branch_equals_form_selects_install_py_url(tmp_path):
+    box = _make_sh_sandbox(tmp_path)
+    _add_uv_to_path(box)
+    env = _sh_env(box, FAKE_PRIMARY_OK="1")
+
+    r = _run_sh([f"--branch={BRANCH_REF}"], env)
+
+    assert r.returncode == 0, (r.stdout, r.stderr)
+    assert _read_lines(box["curl_log"]) == [BRANCH_INSTALL_PY_URL]
+    assert _read_lines(box["uv_log"])[3] == f"--branch={BRANCH_REF}"
+
+
+@requires_sh
+def test_sh_branch_passthrough_with_install_script(tmp_path):
+    box = _make_sh_sandbox(tmp_path)
+    _add_uv_to_path(box)
+    install_py = tmp_path / "local-install.py"
+    install_py.write_text(VALID_INSTALL_STUB, encoding="utf-8")
+    env = _sh_env(box)
+
+    r = _run_sh(["--install-script", str(install_py), "--branch", BRANCH_REF], env)
+
+    assert r.returncode == 0, (r.stdout, r.stderr)
+    assert _read_lines(box["curl_log"]) == [], "a local installer must not download"
+    assert _read_lines(box["uv_log"]) == [
+        "run", str(install_py), "--global",
+        "--branch", BRANCH_REF,
+        "--pack", "companion",
+    ]
+
+
+@requires_sh
+def test_sh_default_branch_is_master(tmp_path):
+    box = _make_sh_sandbox(tmp_path)
+    _add_uv_to_path(box)
+    env = _sh_env(box, FAKE_PRIMARY_OK="1")
+
+    r = _run_sh([], env)
+
+    assert r.returncode == 0, (r.stdout, r.stderr)
+    assert _read_lines(box["curl_log"]) == [MASTER_INSTALL_PY_URL]
+
+
+@requires_sh
+@pytest.mark.parametrize("ref", INVALID_BRANCH_REFS)
+def test_sh_invalid_branch_ref_exits_2_without_download(tmp_path, ref):
+    box = _make_sh_sandbox(tmp_path)
+    _add_uv_to_path(box)
+    env = _sh_env(box, FAKE_PRIMARY_OK="1")
+
+    r = _run_sh(["--branch", ref], env)
+
+    assert r.returncode == 2, (ref, r.returncode, r.stdout, r.stderr)
+    assert "invalid --branch" in (r.stdout + r.stderr).lower()
+    assert _read_lines(box["curl_log"]) == []
+    assert _read_lines(box["uv_log"]) == []
+
+
+@requires_sh
+def test_sh_branch_ref_starting_with_dash_rejected(tmp_path):
+    box = _make_sh_sandbox(tmp_path)
+    _add_uv_to_path(box)
+    env = _sh_env(box, FAKE_PRIMARY_OK="1")
+
+    r = _run_sh(["--branch=-foo"], env)
+
+    assert r.returncode == 2, (r.stdout, r.stderr)
+    assert "invalid --branch" in (r.stdout + r.stderr).lower()
+    assert _read_lines(box["curl_log"]) == []
+    assert _read_lines(box["uv_log"]) == []
+
+
+@requires_sh
+def test_sh_branch_ref_trailing_newline_rejected(tmp_path):
+    box = _make_sh_sandbox(tmp_path)
+    _add_uv_to_path(box)
+    env = _sh_env(box, FAKE_PRIMARY_OK="1")
+
+    r = _run_sh(["--branch", "good\n"], env)
+
+    assert r.returncode == 2, (r.stdout, r.stderr)
+    assert "invalid --branch" in (r.stdout + r.stderr).lower()
+    assert _read_lines(box["curl_log"]) == []
+    assert _read_lines(box["uv_log"]) == []
+
+
+@requires_sh
+def test_sh_exit_2_removes_passthrough_file(tmp_path):
+    box = _make_sh_sandbox(tmp_path)
+    _add_uv_to_path(box)
+    env = _sh_env(box, FAKE_PRIMARY_OK="1")
+
+    r = _run_sh(["--branch", ".."], env)
+
+    assert r.returncode == 2, (r.stdout, r.stderr)
+    assert list(box["tmp"].glob("petfish-args.*")) == []
+
+
+@requires_pwsh
+def test_ps_branch_selects_install_py_url(tmp_path):
+    box = _make_ps_sandbox(tmp_path)
+    env = _ps_env(box, FAKE_PRIMARY_OK="1")
+
+    r = _run_ps(PWSH, ["--branch", BRANCH_REF], env)
+
+    assert r.returncode == 0, (r.stdout, r.stderr)
+    assert _read_lines(box["curl_log"]) == [BRANCH_INSTALL_PY_URL]
+    args = _read_lines(box["uv_log"])
+    assert args[:3] == ["run", args[1], "--global"]
+    assert args[3:5] == ["--branch", BRANCH_REF]
+    assert args[-2:] == ["--pack", "companion"]
+
+
+@requires_pwsh
+def test_ps_branch_equals_form_selects_install_py_url(tmp_path):
+    box = _make_ps_sandbox(tmp_path)
+    env = _ps_env(box, FAKE_PRIMARY_OK="1")
+
+    r = _run_ps(PWSH, [f"--branch={BRANCH_REF}"], env)
+
+    assert r.returncode == 0, (r.stdout, r.stderr)
+    assert _read_lines(box["curl_log"]) == [BRANCH_INSTALL_PY_URL]
+    assert _read_lines(box["uv_log"])[3] == f"--branch={BRANCH_REF}"
+
+
+@requires_pwsh
+def test_ps_branch_passthrough_with_install_script(tmp_path):
+    box = _make_ps_sandbox(tmp_path)
+    install_py = tmp_path / "local-install.py"
+    install_py.write_text(VALID_INSTALL_STUB, encoding="utf-8")
+    env = _ps_env(box)
+
+    r = _run_ps(PWSH, ["-InstallScript", str(install_py), "--branch", BRANCH_REF], env)
+
+    assert r.returncode == 0, (r.stdout, r.stderr)
+    assert _read_lines(box["curl_log"]) == [], "a local installer must not download"
+    assert _read_lines(box["uv_log"]) == [
+        "run", str(install_py), "--global",
+        "--branch", BRANCH_REF,
+        "--pack", "companion",
+    ]
+
+
+@requires_pwsh
+def test_ps_default_branch_is_master(tmp_path):
+    box = _make_ps_sandbox(tmp_path)
+    env = _ps_env(box, FAKE_PRIMARY_OK="1")
+
+    r = _run_ps(PWSH, [], env)
+
+    assert r.returncode == 0, (r.stdout, r.stderr)
+    assert _read_lines(box["curl_log"]) == [MASTER_INSTALL_PY_URL]
+
+
+@requires_pwsh
+@pytest.mark.parametrize("ref", INVALID_BRANCH_REFS)
+def test_ps_invalid_branch_ref_exits_2_without_download(tmp_path, ref):
+    box = _make_ps_sandbox(tmp_path)
+    env = _ps_env(box, FAKE_PRIMARY_OK="1")
+
+    r = _run_ps(PWSH, ["--branch", ref], env)
+
+    assert r.returncode == 2, (ref, r.returncode, r.stdout, r.stderr)
+    assert "invalid --branch" in (r.stdout + r.stderr).lower()
+    assert _read_lines(box["curl_log"]) == []
+    assert _read_lines(box["uv_log"]) == []
+
+
+@requires_pwsh
+def test_ps_branch_ref_starting_with_dash_rejected(tmp_path):
+    box = _make_ps_sandbox(tmp_path)
+    env = _ps_env(box, FAKE_PRIMARY_OK="1")
+
+    r = _run_ps(PWSH, ["--branch=-foo"], env)
+
+    assert r.returncode == 2, (r.stdout, r.stderr)
+    assert "invalid --branch" in (r.stdout + r.stderr).lower()
+    assert _read_lines(box["curl_log"]) == []
+    assert _read_lines(box["uv_log"]) == []
+
+
+@requires_pwsh
+def test_ps_branch_validates_every_occurrence(tmp_path):
+    box = _make_ps_sandbox(tmp_path)
+    env = _ps_env(box, FAKE_PRIMARY_OK="1")
+
+    r = _run_ps(PWSH, ["--branch", "../evil", "--branch", "good"], env)
+
+    assert r.returncode == 2, (r.stdout, r.stderr)
+    assert "invalid --branch" in (r.stdout + r.stderr).lower()
+    assert _read_lines(box["curl_log"]) == []
+    assert _read_lines(box["uv_log"]) == []
+
+
+@requires_pwsh
+def test_ps_branch_ref_trailing_newline_rejected(tmp_path):
+    box = _make_ps_sandbox(tmp_path)
+    install_py = tmp_path / "local-install.py"
+    install_py.write_text(VALID_INSTALL_STUB, encoding="utf-8")
+    env = _ps_env(box)
+    # The script reads $args; -InstallScript is accepted by name only, so a
+    # newline-bearing --branch value can follow it without positional binding.
+    cmd = (
+        "$pfSrc = Get-Content -LiteralPath '" + str(BOOTSTRAP_PS1) + "' -Raw;"
+        "$pfSb = [scriptblock]::Create($pfSrc);"
+        "$pfVal = 'good' + [char]10;"
+        "& $pfSb -InstallScript '" + str(install_py) + "' --branch $pfVal"
+    )
+
+    r = subprocess.run(
+        [PWSH, "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", cmd],
+        env=env,
+        capture_output=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=180,
+    )
+
+    assert r.returncode == 2, (r.stdout, r.stderr)
+    assert "invalid --branch" in (r.stdout + r.stderr).lower()
+    assert _read_lines(box["curl_log"]) == []
+    assert _read_lines(box["uv_log"]) == []
+
+
+# ===========================================================================
+# Round 3: documented invocation forms (real child PowerShell)
+# ===========================================================================
+
+
+@requires_ps_hosts
+@pytest.mark.parametrize("ps_exe", PS_EXES, ids=PS_EXE_IDS)
+def test_ps_documented_scriptblock_pack_comma(tmp_path, ps_exe):
+    box = _make_ps_sandbox(tmp_path)
+    env = _ps_env(box, FAKE_PRIMARY_OK="1")
+
+    r = _run_ps_cmd(ps_exe, _scriptblock_cmd("--pack init,companion"), env)
+
+    assert r.returncode == 0, (ps_exe, r.stdout, r.stderr)
+    args = _read_lines(box["uv_log"])
+    assert args[0] == "run"
+    assert "http" not in args[1]
+    assert args[2] == "--global"
+    assert args[3:] == ["--pack", "init,companion"], args
+
+
+@requires_ps_hosts
+@pytest.mark.parametrize("ps_exe", PS_EXES, ids=PS_EXE_IDS)
+def test_ps_documented_scriptblock_upgrade(tmp_path, ps_exe):
+    box = _make_ps_sandbox(tmp_path)
+    env = _ps_env(box, FAKE_PRIMARY_OK="1")
+
+    r = _run_ps_cmd(ps_exe, _scriptblock_cmd("--upgrade"), env)
+
+    assert r.returncode == 0, (ps_exe, r.stdout, r.stderr)
+    args = _read_lines(box["uv_log"])
+    assert args[0] == "run"
+    assert args[2] == "--global"
+    assert args[3:] == ["--upgrade"], args
+    assert "--pack" not in args
+
+
+@requires_ps_hosts
+@pytest.mark.parametrize("ps_exe", PS_EXES, ids=PS_EXE_IDS)
+def test_ps_documented_scriptblock_branch_and_pack(tmp_path, ps_exe):
+    box = _make_ps_sandbox(tmp_path)
+    env = _ps_env(box, FAKE_PRIMARY_OK="1")
+
+    r = _run_ps_cmd(
+        ps_exe,
+        _scriptblock_cmd("--branch feat/demo --pack init,companion"),
+        env,
+    )
+
+    assert r.returncode == 0, (ps_exe, r.stdout, r.stderr)
+    calls = _read_lines(box["curl_log"])
+    assert any("/feat/demo/install.py" in u for u in calls), calls
+    args = _read_lines(box["uv_log"])
+    assert args[3:] == ["--branch", "feat/demo", "--pack", "init,companion"], args
+
+
+@requires_ps_hosts
+@pytest.mark.parametrize("ps_exe", PS_EXES, ids=PS_EXE_IDS)
+def test_ps_documented_direct_pack_comma(tmp_path, ps_exe):
+    box = _make_ps_sandbox(tmp_path)
+    env = _ps_env(box, FAKE_PRIMARY_OK="1")
+
+    r = _run_ps_cmd(ps_exe, _direct_cmd("--pack init,companion"), env)
+
+    assert r.returncode == 0, (ps_exe, r.stdout, r.stderr)
+    args = _read_lines(box["uv_log"])
+    assert args[3:] == ["--pack", "init,companion"], args
+
+
+@requires_ps_hosts
+@pytest.mark.parametrize("ps_exe", PS_EXES, ids=PS_EXE_IDS)
+def test_ps_documented_named_install_script(tmp_path, ps_exe):
+    box = _make_ps_sandbox(tmp_path)
+    install_py = tmp_path / "local-install.py"
+    install_py.write_text(VALID_INSTALL_STUB, encoding="utf-8")
+    env = _ps_env(box)
+
+    r = _run_ps_cmd(
+        ps_exe,
+        _direct_cmd("-InstallScript '" + str(install_py) + "' --pack init,companion"),
+        env,
+    )
+
+    assert r.returncode == 0, (ps_exe, r.stdout, r.stderr)
+    assert _read_lines(box["curl_log"]) == []
+    args = _read_lines(box["uv_log"])
+    assert args == ["run", str(install_py), "--global", "--pack", "init,companion"], args
+
+
+@requires_ps_hosts
+@pytest.mark.parametrize("ps_exe", PS_EXES, ids=PS_EXE_IDS)
+def test_ps_documented_install_script_space_form(tmp_path, ps_exe):
+    box = _make_ps_sandbox(tmp_path)
+    install_py = tmp_path / "local-install.py"
+    install_py.write_text(VALID_INSTALL_STUB, encoding="utf-8")
+    env = _ps_env(box)
+
+    r = _run_ps_cmd(
+        ps_exe,
+        _scriptblock_cmd("--install-script '" + str(install_py) + "' --pack init,companion"),
+        env,
+    )
+
+    assert r.returncode == 0, (ps_exe, r.stdout, r.stderr)
+    assert _read_lines(box["curl_log"]) == []
+    args = _read_lines(box["uv_log"])
+    assert args == ["run", str(install_py), "--global", "--pack", "init,companion"], args
+
+
+@requires_ps_hosts
+@pytest.mark.parametrize("ps_exe", PS_EXES, ids=PS_EXE_IDS)
+def test_ps_documented_install_script_equals_form(tmp_path, ps_exe):
+    box = _make_ps_sandbox(tmp_path)
+    install_py = tmp_path / "local-install.py"
+    install_py.write_text(VALID_INSTALL_STUB, encoding="utf-8")
+    env = _ps_env(box)
+
+    r = _run_ps_cmd(
+        ps_exe,
+        _scriptblock_cmd("--install-script='" + str(install_py) + "' --pack init,companion"),
+        env,
+    )
+
+    assert r.returncode == 0, (ps_exe, r.stdout, r.stderr)
+    assert _read_lines(box["curl_log"]) == []
+    args = _read_lines(box["uv_log"])
+    assert args == ["run", str(install_py), "--global", "--pack", "init,companion"], args
+
+
+# ===========================================================================
+# Round 3: temporary-file cleanup on failure (W3)
+# ===========================================================================
+
+
+@requires_pwsh
+def test_ps_failed_install_py_download_removes_temp_file(tmp_path):
+    box = _make_ps_sandbox(tmp_path)  # uv present; every FAKE_* download flag is 0
+    env = _ps_env(box)
+
+    r = _run_ps(PWSH, [], env)
+
+    assert r.returncode != 0, (r.stdout, r.stderr)
+    assert list(box["tmp"].glob("petfish-install-*.py")) == []
+
+
+@requires_pwsh
+def test_ps_failed_uv_installer_download_removes_temp_file(tmp_path):
+    box = _make_ps_sandbox(tmp_path, with_uv=False)
+    env = _ps_env(box)
+
+    r = _run_ps(PWSH, [], env)
+
+    assert r.returncode != 0, (r.stdout, r.stderr)
+    assert list(box["tmp"].glob("petfish-uv-install-*.ps1")) == []
+
+
+@requires_ps_hosts
+@pytest.mark.parametrize("ps_exe", PS_EXES, ids=PS_EXE_IDS)
+def test_ps_documented_failed_download_removes_temp_file(tmp_path, ps_exe):
+    box = _make_ps_sandbox(tmp_path)  # uv present; every FAKE_* download flag is 0
+    env = _ps_env(box)
+
+    r = _run_ps_cmd(ps_exe, _scriptblock_cmd(""), env)
+
+    assert r.returncode != 0, (ps_exe, r.stdout, r.stderr)
+    assert list(box["tmp"].glob("petfish-install-*.py")) == []
 
 
 # ===========================================================================

@@ -15,6 +15,22 @@
 
 ---
 
+## One command
+
+Upgrade the user-global runtime with one line. The wrapper installs `uv` for the current user when it is missing, downloads `install.py`, and runs it with `--global --upgrade`. Pack contents come from the latest GitHub release, falling back to `master` when the release cannot be reached.
+
+**macOS and Linux:**
+```bash
+curl -fsSL https://raw.githubusercontent.com/kylecui/petfish.ai/master/bootstrap.sh | sh -s -- --upgrade
+```
+
+**Windows (PowerShell 5.1 or 7):**
+```powershell
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/kylecui/petfish.ai/master/bootstrap.ps1))) --upgrade
+```
+
+---
+
 ## When to use this guide
 
 Use this guide when:
@@ -100,7 +116,7 @@ With no `--pack`, `--upgrade` refreshes every installed pack in scope; with `--p
 
 > **Legacy plugin copy**: an old copy under `~/.config/opencode/.opencode/plugin/` loads in addition to the deployed one; the installer warns, and `--force` moves it to a `petfish-legacy-backup-<timestamp>/` folder.
 
-> **Remote one-liners**: the remote scripts serve the new behavior only after this change is merged and released; until then, run a local `install.py` (`-InstallScript <path>` / `--install-script <path>` or `PETFiSH_INSTALL_PY`) with `--upgrade`.
+> **Remote one-liners**: the remote scripts fetch `install.py` from the `master` branch; pack contents come from the latest GitHub release, falling back to `master` when the release cannot be reached. A local `install.py` can still be used with `-InstallScript <path>` / `--install-script <path>` or `PETFiSH_INSTALL_PY`.
 
 > **macOS**: the POSIX script is exercised on Linux; it has NOT been executed on macOS.
 
@@ -114,8 +130,8 @@ If a differing unowned runtime file is already present, the install stops before
 
 ```bash
 uv run .opencode/skills/fish-brain/scripts/verify_install.py
-# 未升级也可用最新版体检任意项目:
-# uv run https://raw.githubusercontent.com/kylecui/petfish.ai/master/.opencode/skills/fish-brain/scripts/verify_install.py
+# 未升级时，用已安装的 fish-brain 脚本体检任意项目（路径为全局安装目录）:
+# uv run <installed fish-brain>/scripts/verify_install.py
 ```
 
 Any FAIL line carries its own fix hint (usually re-run Step 3 with `--force`). The manual checks below remain as the fallback when the script is unavailable:

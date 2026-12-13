@@ -9,19 +9,36 @@
 #      installer's exit code.
 #
 # Usage:
-#   sh bootstrap.sh [--pack companion] [--upgrade] [--branch x] [--repo o/r] ...
+#   sh bootstrap.sh [--pack companion] [--upgrade] [--branch REF] [--repo o/r] ...
 #   sh bootstrap.sh --install-script /path/to/install.py --help
 #
 # The install.py source can also be supplied via PETFiSH_INSTALL_PY.
 #
-# install.py is fetched from the `master` branch on purpose (the project's
+# By default install.py is fetched from the `master` branch (the project's
 # documented entry point); install.py itself resolves packs to the latest
-# release. Mirrors are only a fallback when `master` is unreachable.
+# release. `--branch REF` fetches install.py from REF and forwards
+# `--branch REF` to the installer so pack contents come from the same ref.
+# Mirrors are only a fallback when the ref URL is unreachable.
 
 set -u
 
 CANONICAL_INSTALL_PY="https://raw.githubusercontent.com/kylecui/petfish.ai/master/install.py"
 UV_INSTALL_SH="https://astral.sh/uv/install.sh"
+
+# Validate a --branch ref: must start with a letter/digit, then only
+# [A-Za-z0-9._/-]; no '..', no edge slash. The class also rejects control
+# characters (newline, carriage return), which are not in the allowed set.
+validate_branch_ref() {
+  _ref=$1
+  [ -n "$_ref" ] || return 1
+  case "$_ref" in
+    [!A-Za-z0-9]*) return 1 ;;
+    *[!A-Za-z0-9._/-]*) return 1 ;;
+    *..*) return 1 ;;
+    /*|*/) return 1 ;;
+  esac
+  return 0
+}
 
 # Create a unique temp file underneath the session temp dir ($TMPDIR or /tmp).
 make_tmp_file() {
@@ -63,10 +80,17 @@ validate_install_py() {
 # ---------------------------------------------------------------------------
 saw_pack=0
 saw_help=0
+saw_upgrade=0
+saw_uninstall=0
+saw_list=0
+branch_ref=""
+_pending_branch=0
 install_script_arg="${PETFiSH_INSTALL_PY:-}"
 _inline_install_seen=0
 passthrough_file=$(make_tmp_file args) || { echo "ERROR: cannot create temp file" >&2; exit 1; }
 : > "$passthrough_file"
+# Remove the passthrough file on every exit path, including the exit-2 arg errors.
+trap 'rm -f "$passthrough_file"' 0
 _pending_install=0
 for _a in "$@"; do
   if [ "$_pending_install" = 1 ]; then
@@ -78,16 +102,44 @@ for _a in "$@"; do
     _pending_install=0
     continue
   fi
+  if [ "$_pending_branch" = 1 ]; then
+    case "$_a" in
+      -*) echo "ERROR: --branch requires a value (got option '$_a')" >&2; exit 2 ;;
+    esac
+    branch_ref="$_a"
+    _pending_branch=0
+    if ! validate_branch_ref "$branch_ref"; then
+      echo "ERROR: invalid --branch ref '$branch_ref'" >&2
+      exit 2
+    fi
+    printf '%s\n' "$_a" >> "$passthrough_file"
+    continue
+  fi
   case "$_a" in
     --install-script) _pending_install=1; continue ;;
     --install-script=*) install_script_arg=${_a#--install-script=}; _inline_install_seen=1; continue ;;
+    --branch) _pending_branch=1 ;;
+    --branch=*)
+      branch_ref=${_a#--branch=}
+      if ! validate_branch_ref "$branch_ref"; then
+        echo "ERROR: invalid --branch ref '$branch_ref'" >&2
+        exit 2
+      fi
+      ;;
     --pack|--pack=*|-p|-p=*) saw_pack=1 ;;
+    --upgrade) saw_upgrade=1 ;;
+    --uninstall) saw_uninstall=1 ;;
+    --list|-l) saw_list=1 ;;
     --help|-h) saw_help=1 ;;
   esac
   printf '%s\n' "$_a" >> "$passthrough_file"
 done
 if [ "$_pending_install" = 1 ]; then
   echo "ERROR: --install-script requires a value" >&2
+  exit 2
+fi
+if [ "$_pending_branch" = 1 ]; then
+  echo "ERROR: --branch requires a value" >&2
   exit 2
 fi
 if [ "$_inline_install_seen" = 1 ] && [ -z "$install_script_arg" ]; then
@@ -98,6 +150,12 @@ set --
 while IFS= read -r _line; do
   set -- "$@" "$_line"
 done < "$passthrough_file"
+
+# The installer source follows --branch when given, else stays on master.
+install_py_url="$CANONICAL_INSTALL_PY"
+if [ -n "$branch_ref" ]; then
+  install_py_url="https://raw.githubusercontent.com/kylecui/petfish.ai/$branch_ref/install.py"
+fi
 
 # ---------------------------------------------------------------------------
 # 1. Ensure uv (PATH -> ~/.local/bin -> official installer, no profile edits).
@@ -167,12 +225,12 @@ else
   install_py_path=$(make_tmp_file install) || { echo "ERROR: cannot create temp file" >&2; exit 1; }
   install_py_is_temp=1
   _got=0
-  for _u in "$CANONICAL_INSTALL_PY" \
-            "https://ghfast.top/$CANONICAL_INSTALL_PY" \
-            "https://mirror.ghproxy.com/$CANONICAL_INSTALL_PY"; do
+  for _u in "$install_py_url" \
+            "https://ghfast.top/$install_py_url" \
+            "https://mirror.ghproxy.com/$install_py_url"; do
     if fetch_url "$_u" "$install_py_path"; then
       install_py_source="$_u"
-      if [ "$_u" != "$CANONICAL_INSTALL_PY" ]; then
+      if [ "$_u" != "$install_py_url" ]; then
         _rest_url=${_u#https://}
         install_py_mirror_host=${_rest_url%%/*}
       fi
@@ -203,7 +261,8 @@ if [ -n "$install_py_mirror_host" ]; then
 fi
 
 set -- --global "$@"
-if [ "$saw_pack" = 0 ] && [ "$saw_help" = 0 ]; then
+if [ "$saw_pack" = 0 ] && [ "$saw_help" = 0 ] \
+   && [ "$saw_upgrade" = 0 ] && [ "$saw_uninstall" = 0 ] && [ "$saw_list" = 0 ]; then
   set -- "$@" --pack companion
 fi
 

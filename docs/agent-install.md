@@ -13,6 +13,40 @@
 
 ---
 
+## One command
+
+One line installs the user-global runtime for OpenCode. The wrapper installs `uv` for the current user when it is missing, downloads `install.py`, and runs it with `--global`. Pack contents come from the latest GitHub release, falling back to `master` when the release cannot be reached.
+
+**macOS and Linux:**
+```bash
+curl -fsSL https://raw.githubusercontent.com/kylecui/petfish.ai/master/bootstrap.sh | sh -s -- --pack init,companion
+```
+
+**Windows (PowerShell 5.1 or 7):**
+```powershell
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/kylecui/petfish.ai/master/bootstrap.ps1))) --pack init,companion
+```
+
+If GitHub is hard to reach on macOS or Linux, prefix the raw URL with the mirror:
+
+```bash
+curl -fsSL https://ghfast.top/https://raw.githubusercontent.com/kylecui/petfish.ai/master/bootstrap.sh | sh -s -- --pack init,companion
+```
+
+To test a branch before a release, put the branch name in the URL and add `--branch <branch>`:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/kylecui/petfish.ai/<branch>/bootstrap.sh | sh -s -- --branch <branch> --pack init,companion
+```
+
+```powershell
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/kylecui/petfish.ai/<branch>/bootstrap.ps1))) --branch <branch> --pack init,companion
+```
+
+The first start of OpenCode after the install downloads the plugin SDK and can take a minute or two.
+
+---
+
 ## Step 0: Greet the user
 
 Say:

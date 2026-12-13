@@ -41,7 +41,7 @@ git checkout feat/fish-trail-tiered-memory-v2
 或远程安装 pre-release（需指定分支）：
 
 ```bash
-uv run https://raw.githubusercontent.com/kylecui/petfish.ai/feat/fish-trail-tiered-memory-v2/install.py --pack all --detect
+uv run https://raw.githubusercontent.com/kylecui/petfish.ai/<branch>/install.py --pack all --detect
 ```
 
 ---

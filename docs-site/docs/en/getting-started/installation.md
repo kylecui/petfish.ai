@@ -7,6 +7,30 @@ PEtFiSh installs into your AI coding assistant's skill directory. The process ta
 - **An AI coding assistant** — OpenCode, Claude Code, Cursor, Codex, Copilot, Windsurf, or Antigravity
 - **`uv`** — Python package manager ([install uv](https://docs.astral.sh/uv/getting-started/installation/)) — the installer auto-bootstraps via PEP 723
 
+## One-click install
+
+One command installs the user-global runtime (skills, agents, plugins, MCP servers) and registers it in your OpenCode config. The wrapper installs `uv` for the current user when it is missing, downloads `install.py`, and runs it with `--global`. Pack contents come from the latest GitHub release, falling back to `master` when the release cannot be reached.
+
+**macOS and Linux:**
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/kylecui/petfish.ai/master/bootstrap.sh | sh -s -- --pack init,companion
+```
+
+The POSIX script has been verified on Linux; it has not yet been executed on macOS.
+
+**Windows (PowerShell 5.1 or 7):**
+
+```powershell
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/kylecui/petfish.ai/master/bootstrap.ps1))) --pack init,companion
+```
+
+If GitHub is hard to reach on macOS or Linux, prefix the raw URL with the mirror:
+
+```bash
+curl -fsSL https://ghfast.top/https://raw.githubusercontent.com/kylecui/petfish.ai/master/bootstrap.sh | sh -s -- --pack init,companion
+```
+
 ## Quick Install
 
 Install the two essential packs — `init` (project initializer) and `companion` (Companion Gateway + built-in skills):
@@ -78,6 +102,8 @@ PEtFiSh supports 8 AI coding platforms:
 !!! warning "Restart your AI assistant after installing"
     Most AI coding platforms load skills at session start. After installation, **exit and re-launch** your AI assistant for skills to take effect.
 
+    The first start of OpenCode after the install downloads the plugin SDK and can take a minute or two.
+
     | Platform | How to restart |
     |---|---|
     | OpenCode | `Ctrl+C`, then `opencode` (or `opencode -s <session_id>` to resume) |
@@ -91,7 +117,19 @@ After restarting, run `/petfish` in your AI assistant. You should see your insta
 
 ## Upgrade
 
-Re-run the install command with `--force` to upgrade:
+**macOS and Linux:**
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/kylecui/petfish.ai/master/bootstrap.sh | sh -s -- --upgrade
+```
+
+**Windows (PowerShell 5.1 or 7):**
+
+```powershell
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/kylecui/petfish.ai/master/bootstrap.ps1))) --upgrade
+```
+
+Or, if you already have `uv`, re-run the install command with `--force` to upgrade:
 
 ```bash
 uv run https://raw.githubusercontent.com/kylecui/petfish.ai/master/install.py --pack all --force

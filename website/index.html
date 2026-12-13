@@ -277,14 +277,24 @@
       font-family: var(--font-mono); font-size: 13px;
       overflow-x: auto; position: relative;
     }
-    .code-block .copy-btn {
-      position: absolute; top: 8px; right: 8px;
+    .code-block--copy { display: flex; flex-direction: column; }
+    .code-block--copy .copy-btn {
+      position: static; align-self: flex-end; margin-bottom: 8px;
       background: var(--bg-card); border: 1px solid var(--border);
       color: var(--text-muted); padding: 4px 8px; border-radius: 4px;
       font-size: 11px; cursor: pointer;
     }
     .code-block .copy-btn:hover { color: var(--text); }
     .install-note { color: var(--text-muted); font-size: 13px; margin-top: 16px; line-height: 1.7; }
+    .os-switch { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 16px; }
+    .os-tab {
+      background: var(--bg-card); border: 1px solid var(--border);
+      color: var(--text-muted); padding: 8px 16px; border-radius: var(--radius);
+      font-size: 13px; cursor: pointer;
+    }
+    .os-tab:hover { color: var(--text); }
+    .os-tab.is-active { color: var(--text); border-color: var(--accent); background: var(--bg-code); }
+    .os-panel .install-note { margin-top: 8px; }
 
     /* ── Preview Install ── */
     .preview-section {
@@ -756,32 +766,111 @@
   <div class="container">
     <h2><span class="copy-zh">开始使用</span><span class="copy-en">Get Started</span></h2>
 
+    <p class="install-note" style="text-align: center; margin-top: 0;">
+      <span class="copy-zh">一条命令安装胖鱼 PEtFiSh，装完重启 OpenCode 即可。</span>
+      <span class="copy-en">One command installs PEtFiSh — then restart OpenCode.</span>
+    </p>
+
     <div class="install-block">
-      <h3><span class="copy-zh">▸ 一句话安装（推荐）— 粘贴到任意AI编程助手</span><span class="copy-en">▸ One-line install (recommended) — paste into any AI coding assistant</span></h3>
-      <div class="code-block">
+      <h3><span class="copy-zh">▸ 选择你的操作系统</span><span class="copy-en">▸ Choose your operating system</span></h3>
+      <div class="os-switch" role="tablist">
+        <button class="os-tab" data-os="macos" role="tab" type="button" aria-selected="false">macOS</button>
+        <button class="os-tab" data-os="linux" role="tab" type="button" aria-selected="false">Linux</button>
+        <button class="os-tab" data-os="windows" role="tab" type="button" aria-selected="false">Windows</button>
+      </div>
+
+      <div class="os-panel" data-os-panel="macos" role="tabpanel">
+        <div class="code-block code-block--copy">
+          <button class="copy-btn" onclick="copyCode(this)">copy</button>
+          curl -fsSL https://raw.githubusercontent.com/kylecui/petfish.ai/master/bootstrap.sh | sh -s -- --pack init,companion
+        </div>
+        <p class="install-note">
+          <span class="copy-zh">下载安装脚本，必要时为当前用户安装 uv，然后以 <code>--global</code> 安装 PEtFiSh（agents、skills、plugins、MCP server 与 <code>opencode.json</code>）。</span>
+          <span class="copy-en">Downloads the installer, installs uv for the current user when missing, and installs PEtFiSh with <code>--global</code> (agents, skills, plugins, MCP servers and <code>opencode.json</code>).</span>
+        </p>
+        <p class="install-note"><span class="copy-zh">前置条件：<code>curl</code>。</span><span class="copy-en">Prerequisite: <code>curl</code>.</span></p>
+      </div>
+
+      <div class="os-panel" data-os-panel="linux" role="tabpanel">
+        <div class="code-block code-block--copy">
+          <button class="copy-btn" onclick="copyCode(this)">copy</button>
+          curl -fsSL https://raw.githubusercontent.com/kylecui/petfish.ai/master/bootstrap.sh | sh -s -- --pack init,companion
+        </div>
+        <p class="install-note">
+          <span class="copy-zh">下载安装脚本，必要时为当前用户安装 uv，然后以 <code>--global</code> 安装 PEtFiSh（agents、skills、plugins、MCP server 与 <code>opencode.json</code>）。</span>
+          <span class="copy-en">Downloads the installer, installs uv for the current user when missing, and installs PEtFiSh with <code>--global</code> (agents, skills, plugins, MCP servers and <code>opencode.json</code>).</span>
+        </p>
+        <p class="install-note"><span class="copy-zh">前置条件：<code>curl</code>。</span><span class="copy-en">Prerequisite: <code>curl</code>.</span></p>
+      </div>
+
+      <div class="os-panel" data-os-panel="windows" role="tabpanel">
+        <div class="code-block code-block--copy">
+          <button class="copy-btn" onclick="copyCode(this)">copy</button>
+          &amp; ([scriptblock]::Create((irm https://raw.githubusercontent.com/kylecui/petfish.ai/master/bootstrap.ps1))) --pack init,companion
+        </div>
+        <p class="install-note">
+          <span class="copy-zh">下载安装脚本，必要时为当前用户安装 uv，然后以 <code>--global</code> 安装 PEtFiSh（agents、skills、plugins、MCP server 与 <code>opencode.json</code>）。</span>
+          <span class="copy-en">Downloads the installer, installs uv for the current user when missing, and installs PEtFiSh with <code>--global</code> (agents, skills, plugins, MCP servers and <code>opencode.json</code>).</span>
+        </p>
+        <p class="install-note"><span class="copy-zh">前置条件：PowerShell 5.1 或 7。</span><span class="copy-en">Prerequisite: PowerShell 5.1 or 7.</span></p>
+      </div>
+    </div>
+
+    <p class="install-note">
+      <span class="copy-zh">安装后首次启动 OpenCode 需要下载插件 SDK，可能要等一两分钟。</span>
+      <span class="copy-en">The first start of OpenCode after the install downloads the plugin SDK and can take a minute or two.</span>
+    </p>
+
+    <div class="install-block">
+      <h3><span class="copy-zh">▸ GitHub 访问困难时（macOS / Linux）</span><span class="copy-en">▸ When GitHub is hard to reach (macOS / Linux)</span></h3>
+      <div class="code-block code-block--copy">
+        <button class="copy-btn" onclick="copyCode(this)">copy</button>
+        curl -fsSL https://ghfast.top/https://raw.githubusercontent.com/kylecui/petfish.ai/master/bootstrap.sh | sh -s -- --pack init,companion
+      </div>
+      <p class="install-note">
+        <span class="copy-zh">同一条 POSIX 命令，只是在原始 URL 前加上 <code>https://ghfast.top/</code> 镜像前缀。</span>
+        <span class="copy-en">The same POSIX command with <code>https://ghfast.top/</code> in front of the raw URL.</span>
+      </p>
+    </div>
+
+    <div class="install-block">
+      <h3><span class="copy-zh">▸ 一句话安装 — 粘贴到任意AI编程助手</span><span class="copy-en">▸ One-line install — paste into any AI coding assistant</span></h3>
+      <div class="code-block code-block--copy">
         <button class="copy-btn" onclick="copyCode(this)">copy</button>
         Install PEtFiSh by following: https://raw.githubusercontent.com/kylecui/petfish.ai/master/docs/agent-install.md
       </div>
     </div>
 
     <div class="install-block">
-      <h3><span class="copy-zh">▸ 统一安装命令（所有平台）</span><span class="copy-en">▸ Unified install command (all platforms)</span></h3>
-      <div class="code-block">
+      <h3><span class="copy-zh">▸ 已有 uv？项目本地安装</span><span class="copy-en">▸ Already have uv? Project-local install</span></h3>
+      <div class="code-block code-block--copy">
         <button class="copy-btn" onclick="copyCode(this)">copy</button>
         uv run https://raw.githubusercontent.com/kylecui/petfish.ai/master/install.py --pack init,companion --detect
       </div>
+      <p class="install-note">
+        <span class="copy-zh">需要已安装 uv，并把包装到当前项目而非用户配置目录。</span>
+        <span class="copy-en">Requires uv already installed; installs into the current project instead of the user configuration directory.</span>
+      </p>
     </div>
 
     <p class="install-note">
-      <span class="copy-zh">安装脚本自动获取最新稳定版本。装完后输入 <code>/initproject</code> —— 胖鱼询问项目类型，自动安装匹配的Skill Pack，完成配置向导。从此刻起，伙伴已就位。<br/><strong>旧版Shell安装器（install.sh / install.ps1）已在 v3.0 删除。</strong></span>
-      <span class="copy-en">Install script auto-resolves the latest stable version. After install, type <code>/initproject</code> — PEtFiSh asks your project type, auto-installs matching skill packs, completes setup wizard. From this moment, your companion is in place.<br/><strong>Legacy shell installers (install.sh / install.ps1) were removed in v3.0.</strong></span>
+      <span class="copy-zh">装完后在项目目录中启动 <code>opencode</code>，输入 <code>/petfish</code> 即可。<br/><strong>旧版Shell安装器（install.sh / install.ps1）已在 v3.0 删除。</strong></span>
+      <span class="copy-en">After installing, start <code>opencode</code> in a project and type <code>/petfish</code>.<br/><strong>Legacy shell installers (install.sh / install.ps1) were removed in v3.0.</strong></span>
     </p>
 
     <div class="install-block" style="margin-top: 32px;">
       <h3><span class="copy-zh">▸ 已安装？一句话升级</span><span class="copy-en">▸ Already installed? One-line upgrade</span></h3>
-      <div class="code-block">
+      <div class="code-block code-block--copy">
         <button class="copy-btn" onclick="copyCode(this)">copy</button>
         Upgrade PEtFiSh by following: https://raw.githubusercontent.com/kylecui/petfish.ai/master/docs/agent-upgrade.md
+      </div>
+      <div class="code-block code-block--copy" style="margin-top: 12px;">
+        <button class="copy-btn" onclick="copyCode(this)">copy</button>
+        curl -fsSL https://raw.githubusercontent.com/kylecui/petfish.ai/master/bootstrap.sh | sh -s -- --upgrade
+      </div>
+      <div class="code-block code-block--copy" style="margin-top: 12px;">
+        <button class="copy-btn" onclick="copyCode(this)">copy</button>
+        &amp; ([scriptblock]::Create((irm https://raw.githubusercontent.com/kylecui/petfish.ai/master/bootstrap.ps1))) --upgrade
       </div>
     </div>
   </div>
@@ -820,8 +909,12 @@
 <script>
 function copyCode(btn) {
   const block = btn.parentElement;
-  const text = block.textContent.replace('copy', '').trim();
-  navigator.clipboard.writeText(text);
+  let text = '';
+  block.childNodes.forEach((node) => {
+    const isCopyButton = node.nodeType === 1 && node.classList && node.classList.contains('copy-btn');
+    if (!isCopyButton) text += node.textContent;
+  });
+  navigator.clipboard.writeText(text.trim());
   btn.textContent = '✓';
   setTimeout(() => btn.textContent = 'copy', 1500);
 }
@@ -871,6 +964,27 @@ document.addEventListener('DOMContentLoaded', async () => {
   if (vz) vz.textContent = data.pack_count;
   if (ve) ve.textContent = data.pack_count;
 });
+</script>
+
+<script>
+(function() {
+  const pfTabs = Array.from(document.querySelectorAll('.os-tab'));
+  const pfPanels = Array.from(document.querySelectorAll('.os-panel'));
+  const pfPlatform = (navigator.platform || '') + ' ' + (navigator.userAgent || '');
+  let pfInitial = 'linux';
+  if (/Mac/i.test(pfPlatform)) pfInitial = 'macos';
+  else if (/Win/i.test(pfPlatform)) pfInitial = 'windows';
+  const pfSelect = (os) => {
+    pfTabs.forEach((tab) => {
+      const pfActive = tab.dataset.os === os;
+      tab.classList.toggle('is-active', pfActive);
+      tab.setAttribute('aria-selected', pfActive ? 'true' : 'false');
+    });
+    pfPanels.forEach((panel) => { panel.style.display = panel.dataset.osPanel === os ? '' : 'none'; });
+  };
+  pfTabs.forEach((tab) => tab.addEventListener('click', () => pfSelect(tab.dataset.os)));
+  pfSelect(pfInitial);
+})();
 </script>
 
 </body>
