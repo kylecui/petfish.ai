@@ -5,7 +5,7 @@ description: >
   跨市场搜索skill、创建新skill、验证skill质量、
   获取安装建议、检测当前平台。
   Trigger: /petfish [subcommand]
-  Subcommands: status, verify, catalog, suggest, install <alias>, load <name|keyword>, detect, search <keyword>, create <name>, lint [path], mine <repo>, audit <path>, gate <path>, optimize <path>, eval <path>, stats
+  Subcommands: status, verify, catalog, suggest, install <alias>, upgrade, uninstall <alias>, load <name|keyword>, detect, search <keyword>, create <name>, lint [path], mine <repo>, audit <path>, gate <path>, optimize <path>, eval <path>, stats
 ---
 
 # /petfish — 胖鱼PEtFiSh Companion
@@ -84,19 +84,46 @@ uv run .opencode/skills/petfish-companion/scripts/catalog_query.py --search "<ke
 
 ### /petfish install <alias>
 
-提示用户运行安装命令：
+展示一条命令安装/升级（用户级运行时）：
 
+```powershell
+# Windows PowerShell 5.1 或 PowerShell 7
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/kylecui/petfish.ai/master/bootstrap.ps1))) --pack <alias>
+```
 ```bash
-# 本地安装
-./install.ps1 -Pack <alias> -Target .   # PowerShell
-./install.sh --pack <alias> --target .   # Bash
-
-# 远程安装
-& ([scriptblock]::Create((irm https://raw.githubusercontent.com/kylecui/petfish.ai/master/remote-install.ps1))) -Pack <alias>
-curl -fsSL https://raw.githubusercontent.com/kylecui/petfish.ai/master/remote-install.sh | bash -s -- --pack <alias>
+# Linux、WSL、macOS
+curl -fsSL https://raw.githubusercontent.com/kylecui/petfish.ai/master/bootstrap.sh | sh -s -- --pack <alias>
 ```
 
+包装器确保 `uv` 用户级可用，获取 `install.py` 后委托 `uv run install.py --global`；用本地安装器时传 `-InstallScript <path>` / `--install-script <path>` 或设 `PETFiSH_INSTALL_PY`。需要默认编排者人设时加 `--default-agent sisyphus`。
+
 注意：companion自身不直接执行安装，而是生成并展示正确的安装命令让用户执行。
+
+### /petfish upgrade
+
+展示升级命令（同一条命令加 `--upgrade`）：
+
+```powershell
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/kylecui/petfish.ai/master/bootstrap.ps1))) --upgrade
+```
+```bash
+curl -fsSL https://raw.githubusercontent.com/kylecui/petfish.ai/master/bootstrap.sh | sh -s -- --upgrade
+```
+
+`--upgrade` 只刷新安装器拥有的文件，不覆盖非自有文件（`--force` 才覆盖）。
+
+### /petfish uninstall <alias>
+
+展示卸载命令（同一条命令加 `--uninstall`，包装器已加 `--global`，作用于用户级目录）：
+
+```powershell
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/kylecui/petfish.ai/master/bootstrap.ps1))) --pack <alias> --uninstall
+```
+```bash
+curl -fsSL https://raw.githubusercontent.com/kylecui/petfish.ai/master/bootstrap.sh | sh -s -- --pack <alias> --uninstall
+```
+
+`--uninstall` 精确移除该 pack 安装的内容。
 
 ### /petfish detect
 

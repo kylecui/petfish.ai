@@ -7,6 +7,30 @@ PEtFiSh安装到你的AI编码助手的技能目录中，整个过程不到两�
 - **一个AI编码助手** — OpenCode、Claude Code、Cursor、Codex、Copilot、Windsurf或Antigravity
 - **`uv`** — Python包管理器（[安装uv](https://docs.astral.sh/uv/getting-started/installation/)）— 安装器通过PEP 723自动引导
 
+## 一键安装
+
+一条命令安装用户级运行时（skill、agent、plugin、MCP server）并写入 OpenCode 配置。包装脚本在缺少 `uv` 时为当前用户安装它，下载 `install.py`，再以 `--global` 运行。pack 内容来自最新 GitHub release，取不到时回退到 `master`。
+
+**macOS 和 Linux：**
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/kylecui/petfish.ai/master/bootstrap.sh | sh -s -- --pack init,companion
+```
+
+POSIX 脚本已在 Linux 上验证，尚未在 macOS 上执行。
+
+**Windows（PowerShell 5.1 或 7）：**
+
+```powershell
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/kylecui/petfish.ai/master/bootstrap.ps1))) --pack init,companion
+```
+
+如果 macOS 或 Linux 上访问 GitHub 困难，在原始 URL 前加上镜像前缀：
+
+```bash
+curl -fsSL https://ghfast.top/https://raw.githubusercontent.com/kylecui/petfish.ai/master/bootstrap.sh | sh -s -- --pack init,companion
+```
+
 ## 快速安装
 
 安装两个核心包 — `init`（项目初始化器）和`companion`（Companion Gateway + 内置技能）：
@@ -78,6 +102,8 @@ PEtFiSh支持8个AI编码平台：
 !!! warning "安装后需要重启AI助手"
     大多数AI编码平台在会话启动时加载技能。安装完成后，**退出并重新启动**AI助手才能生效。
 
+    安装后首次启动 OpenCode 需要下载插件 SDK，可能要等一两分钟。
+
     | 平台 | 重启方式 |
     |---|---|
     | OpenCode | `Ctrl+C`，然后`opencode`（或`opencode -s <session_id>`恢复会话） |
@@ -91,7 +117,19 @@ PEtFiSh支持8个AI编码平台：
 
 ## 升级
 
-使用`--force`参数重新运行安装命令即可升级：
+**macOS 和 Linux：**
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/kylecui/petfish.ai/master/bootstrap.sh | sh -s -- --upgrade
+```
+
+**Windows（PowerShell 5.1 或 7）：**
+
+```powershell
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/kylecui/petfish.ai/master/bootstrap.ps1))) --upgrade
+```
+
+或者，已安装 `uv` 时，用 `--force` 重新运行安装命令升级：
 
 ```bash
 uv run https://raw.githubusercontent.com/kylecui/petfish.ai/master/install.py --pack all --force

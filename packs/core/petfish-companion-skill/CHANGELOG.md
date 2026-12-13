@@ -2,6 +2,23 @@
 
 所有重要变更记录在此。版本号遵循语义化版本（仅pack内部版本，独立于PEtFiSh项目版本）。
 
+## [1.13.0] — 2026-12-10
+
+### Added
+- **治理插件（governance.ts，默认启用）** — 面向 `sisyphus` 与 `atlas` 的角色守卫：阻断 `.sisyphus/`、`.petfish/`、`.opencode/` 之外的直接写入，每轮读取预算为4次，阻断可变 shell 命令；每个实例写入一次 `.petfish/gateway/heartbeat.json`。
+- **认知插件（epistemic.ts，opt-in，默认关闭）** — 基于 `lib/strata`、`thrash`、`provenance` 与 `routing` 的认知回路。
+- **11个原生 OpenCode agent** — `.opencode/agents/` 下的扁平 `.md` 文件（`sisyphus`/`atlas` 可作主 Agent，其余为子 Agent）；不锁定模型、无机器特定路径。
+- **`model-router` 插件** — 按 provider 家族设置有效的 reasoning effort（GLM/Kimi 为 `low|high|max`，DeepSeek 为 `none|low|high|max`；`medium` 回退到 `high`）；从不更改模型、provider 或 temperature；失败时放行。
+- **共享 `injectBlock` helper** — 使 companion、gateway 与认知插件的系统提示注入幂等，重启后的会话不再重复注入。
+
+### Changed
+- 安装器随包分发插件资源（含插件入口所需的 `lib/`）与扁平 agent 文件；不覆盖已有用户文件，卸载只移除 registry 记录的本次安装拥有的文件。
+- pack manifest：companion 1.12.0 → 1.13.0，agent_count 0 → 11，plugin_count 1 → 4。
+- `scripts/pre_release_check.py` 新增 installed-payload 与 companion-parity 校验，并强制版本号严格递增。
+
+### QA
+- Windows 上 `pytest` 736 passed；Linux 容器运行 732 passed，4 skipped。一次真实的非 force 安装注册了10个插件资源与11个 agent。
+
 ## [1.3.0] — 2026-06-18
 
 ### Added

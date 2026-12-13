@@ -53,3 +53,4 @@ test-plugin/
 # Docs site build output
 docs-site/site/
 docs-site/.venv/
+.sisyphus/

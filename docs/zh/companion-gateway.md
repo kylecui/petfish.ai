@@ -197,13 +197,21 @@ Gateway靠两个东西：
 
 ## 安装
 
-装上 `companion` + `context` pack就自动生效：
+用一条命令装 `companion` + `context` pack，Gateway自动生效。
 
-```bash
-uv run https://raw.githubusercontent.com/kylecui/petfish.ai/master/install.py --pack companion,context
+**Windows PowerShell 5.1 或 PowerShell 7：**
+```powershell
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/kylecui/petfish.ai/master/bootstrap.ps1))) --pack companion,context
 ```
 
-Gateway规则通过AGENTS.md的pack merge机制注入目标项目。
+**Linux、WSL、macOS：**
+```bash
+curl -fsSL https://raw.githubusercontent.com/kylecui/petfish.ai/master/bootstrap.sh | sh -s -- --pack companion,context
+```
+
+包装器确保 `uv` 用户级可用，并委托 `uv run install.py --global`。OpenCode 的用户级目录是 `~/.config/opencode`，包含 `agents/`、`plugin/`（含 `plugin/lib/`）、`mcp/<server>/`、`skills/`、`commands/`、`skill-index.json`、`installed-packs.json`。它只在 `opencode.json` 中追加该 pack 的 MCP server（指向 `uv` 与 server 脚本的绝对路径）、需要选项的 `plugin` 元组，以及 `--default-agent` 给定时的 `default_agent`；其他条目绝不删除或改写，首次修改前写带时间戳的备份并只保留最新三份。无需选项的插件不注册——OpenCode 1.18.x 会自动扫描插件目录。
+
+Gateway规则通过已注册的插件注入；项目级安装还会额外合并一段 `AGENTS.md`。
 
 ## 验证
 
@@ -229,3 +237,157 @@ uv run python .opencode/skills/fish-trail/mcp/context-state/server.py
 ```bash
 uv run pytest tests/test_companion_gateway.py -v
 ```
+
+## 原生Agents
+
+`companion` pack（1.13.0）随包分发11个原生OpenCode agent，以扁平`.md`文件安装到`.opencode/agents/`下。
+
+- **可作主Agent的编排者**：`sisyphus`（默认全周期编排者）与`atlas`（并行任务编排者）。
+- **子Agent**：`oracle`、`metis`、`momus`、`prometheus`、`explore`、`librarian`、`sisyphus-junior`、`multimodal-looker`、`hephaestus`。
+- 7个顾问/观察类子Agent（`oracle`、`metis`、`momus`、`prometheus`、`explore`、`librarian`、`multimodal-looker`）拒绝`edit`、`write`、`patch`。
+
+随包文件是可移植的：不锁定模型（每个agent继承会话模型），不含机器特定路径。要为某个agent绑定模型，在**项目**`opencode.json`的单数顶层`agent`键下设置：
+
+```json
+{
+  "agent": {
+    "sisyphus": { "model": "provider/model-id" }
+  }
+}
+```
+
+安装器仅在传 `--default-agent` 时写入 `default_agent`（仅 OpenCode 平台）。要让每次会话都以sisyphus人设启动，传 `--default-agent sisyphus`；否则在workspace的`opencode.json`里加`"default_agent": "sisyphus"`（或加到用户级`~/.config/opencode/opencode.json`以作用于所有工作区）。
+
+## 在其他工作区使用运行时（Using the runtime in another workspace）
+
+- **用户级（推荐）** —— 一条命令包装器使用 `--global`，把运行时部署到 `~/.config/opencode` 并注册进 `~/.config/opencode/opencode.json`。`--upgrade` 只刷新自有文件；`--uninstall --pack companion` 精确移除安装内容。
+- **按工作区** —— 用显式目标运行安装器：
+  ```bash
+  uv run <path to install.py> --pack companion --target <workspace>
+  ```
+  目标目录必须已存在。安装器会把插件条目合并进已有的`opencode.json`。agent文件、manifest注册的插件入口及其`lib/`资源在不带`--force`时不会被覆盖，而升级到更新版本的pack会自动应用`--force`；MCP服务器目录和legacy `system-prompt-rules.ts`入口在每次安装时都会重新部署。传 `--default-agent sisyphus` 可写入 `default_agent`，否则安装器保持不动。
+- **手动复制（回退）** —— 把11个agent文件复制到`~/.config/opencode/agents/`，把`governance.ts`、`epistemic.ts`、`companion-gateway.ts`和整个`lib/`目录复制到`~/.config/opencode/plugin/`，在`~/.config/opencode/opencode.json`的`plugin`下用绝对路径注册它们，并在那里设置`default_agent`。`lib/`必须与入口文件相邻，否则治理插件无法初始化。此方式已在Windows（隔离profile）和Linux上用OpenCode 1.18.3验证。
+- **注意** —— 如果某工作区已存在不同的`.opencode/plugin/lib/policy.ts`，安装器会原样保留，治理插件将无法初始化。删除该文件或用`--force`重装。
+
+## 治理插件（编排守卫）
+
+治理插件（`governance.ts`）默认启用。它只约束**编排类**agent——默认`sisyphus`与`atlas`，通过`.opencode/project-mode.yaml`的`orchestrator_agents`配置。对被约束的agent：
+
+- 阻断对`.sisyphus/`、`.petfish/`、`.opencode/`之外路径的直接编辑/写入；
+- 每用户轮次把直接`read`/`grep`/`glob`（含`ls`）限制为`max_orchestrator_reads`次（默认`4`）；
+- 阻断可变shell命令（如`git commit`、`git merge`、`rm`），只读shell（如`git merge-base`）放行。
+
+守卫模式由`.opencode/project-mode.yaml`中的`orchestrator_guard`键控制——`strict`、`warn`或`off`（文件不存在时默认`strict`）。要在运行时关闭守卫，在`.opencode/project-mode.yaml`中设`orchestrator_guard: off`。要完全停用治理插件，在`opencode.json`中把它`plugin`元组的`enabled`选项设为`false`：当`options.enabled === false`时插件立即返回。守卫拦截时会提示编排者通过`task()`委派，而不是绕过。
+
+`.opencode/project-mode.yaml`不存在时，`governance.ts`使用`lib/config.ts`中的以下内置默认值：
+
+```ts
+export const DEFAULT_PROJECT_CONFIG = {
+  depth: "balanced",
+  rigor: false,
+  orchestrator_guard: "strict",
+  max_orchestrator_reads: 4,
+  orchestrator_agents: ["sisyphus", "atlas"],
+  thrashing: {
+    theta_f: 2,
+    theta_d: 3,
+    theta_r: 0.35,
+    warmup_turns: 2,
+    max_resets: 3,
+  },
+  epistemic: {
+    enabled: false,
+    enforce_reset: false,
+    mcp_url: "http://127.0.0.1:8787/mcp/epistemic",
+    mcp_timeout_ms: 1500,
+  },
+}
+```
+
+## 认知插件（Epistemic）
+
+认知插件（`epistemic.ts`）为可选，默认关闭。在`.opencode/project-mode.yaml`中启用：
+
+```yaml
+epistemic:
+  enabled: true          # 默认 false
+  enforce_reset: false   # 默认 false
+  mcp_url: http://127.0.0.1:8787/mcp/epistemic
+  mcp_timeout_ms: 1500
+```
+
+它加入V1来源标记、thrashing升级与受控上下文重置。任何实况消息变更失败时一律回退到未修改的消息流。`enforce_reset`为true时，已证实的thrashing事件要求重置而非仅告警。该插件仅由`.opencode/project-mode.yaml`中的`epistemic.enabled`（默认`false`）控制：`epistemic.ts`在启动时读取该配置文件，当其不为`true`时立即返回。它从不读取其`plugin`元组上的选项，因此在`opencode.json`里设置`epistemic.ts`选项没有效果——应改为修改`.opencode/project-mode.yaml`中的`epistemic.enabled`。
+
+## OpenCode 1.18.x权限模型
+
+本节权限模型仅适用于OpenCode **1.18.x**。
+
+- Agent frontmatter的`permission:`（**单数**对象映射）生效。7个顾问/观察类agent声明`permission: { edit: deny, write: deny, patch: deny }`。
+- 外部目录授权应写在**项目**配置的`agent.<id>.permission.external_directory`下，即path → `allow`的对象映射：
+
+```json
+{
+  "agent": {
+    "sisyphus": {
+      "permission": {
+        "external_directory": { "/absolute/path/*": "allow" }
+      }
+    }
+  }
+}
+```
+
+**已知陷阱（OpenCode 1.18.x）**：
+
+- V2文档中的`permissions:`（复数）规则列表键在agent文件里会被解析但**无效**（inert）。这样写的规则静默不生效。
+- 复数`agents`配置键会被拒绝。
+
+frontmatter用`permission`（单数），项目配置用`agent`（单数）。PEtFiSh开发仓库的`scripts/env_switch.py verify`（开发工具，不随任何pack安装）会标出无效的复数`permissions:`键。
+
+## 开发仓库工具（不随包分发）
+
+下面三个标准库脚本只存在于PEtFiSh**开发仓库**，不随任何pack安装。它们在开发仓库根目录运行，且从不打印provider凭据。
+
+### `scripts/env_switch.py`
+
+查看、切换、验证与回滚环境。子命令：`status`、`switch`、`verify`、`rollback`。
+
+```bash
+uv run scripts/env_switch.py status [--json]
+uv run scripts/env_switch.py switch [--form {gateway,direct}] [--guard {strict,warn,off}] \
+    [--depth {urgent,balanced,thorough}] [--rigor {on,off}] [--epistemic {on,off}] \
+    [--runtime {auto,v1,v2}] [--stack {native,omo}] [--default-agent NAME] \
+    [--profile {daily,research,paper,solo,native}] [--dry-run] [--json]
+uv run scripts/env_switch.py verify [--allow-legacy] [--quick] [--json]
+uv run scripts/env_switch.py rollback [--target {all,opencode.json,project-mode.yaml}] [--json]
+```
+
+`switch`写前先备份，并把变更记录到`.petfish/backups/switch-manifest.json`。Profile：`daily`（直连provider、strict守卫、认知关闭）、`research`（gateway、strict守卫、balanced、认知开启）、`paper`（gateway、strict守卫、thorough+rigor、认知enforce）、`solo`（守卫与认知均关闭）、`native`（原生栈、直连provider、sisyphus默认）。显式flag覆盖profile预设。`verify --quick`跳过耗时的effective-permissions子进程检查。
+
+### `scripts/verify_container.py`
+
+在Linux容器内跑测试套件（或任意命令），所以绿灯意味着"在Linux上通过"，而不只是"在开发者机器上通过"。
+
+```bash
+uv run python scripts/verify_container.py [--runner {auto,docker,host}] [--build] [--no-build] [--stream] [-- <command...>]
+```
+
+- 默认命令：Docker runner中执行`python -m pytest tests/ -q`。
+- `--runner auto`（默认）仅当`docker version`与`docker compose version`都成功时才用Docker；否则打印恰好一行`WARN`并回退到host runner。
+- `--runner docker`不回退——Docker不可用时退出码为`3`。
+- `--runner host`在本地主机运行同一命令。
+
+### `scripts/prompt_evolution.py`
+
+面向`.opencode/agent/*.md`提示词的门禁式、可审计Prompt CI。子命令：`collect`、`propose`、`validate`、`apply`、`rollback`、`status`。
+
+```bash
+uv run scripts/prompt_evolution.py collect [--traces-dir TRACES_DIR] [--gateway-dir GATEWAY_DIR] [--loop-ledger LOOP_LEDGER] [--window-days WINDOW_DAYS] [--json]
+uv run scripts/prompt_evolution.py propose --agent AGENT --evidence EVIDENCE [--json]
+uv run scripts/prompt_evolution.py validate --proposal PROPOSAL [--timeout TIMEOUT] [--json]
+uv run scripts/prompt_evolution.py apply --proposal PROPOSAL [--yes] [--json]
+uv run scripts/prompt_evolution.py rollback --agent AGENT [--json]
+uv run scripts/prompt_evolution.py status [--json]
+```
+
+`collect`从`$PETFISH_EPISTEMIC_DIR/traces`读取epistemic traces（默认用同级`epistemic-harness`检出目录）。`apply`不带`--yes`时是dry-run；校验通过的低/中风险提案原子替换提示词，高风险提案即使带`--yes`也一律转入pending-review。除显式`apply`/`rollback`目标外，写入都留在`.petfish/prompt-evolution/`下。`collect`默认：`--window-days 30`、`--gateway-dir .petfish/gateway`、`--loop-ledger .pi/loop_ledger.jsonl`。

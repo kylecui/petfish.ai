@@ -8,10 +8,26 @@
 
 > ⛔ **MANDATORY — DO NOT IGNORE THIS BLOCK**
 >
-> 1. **USE ONLY the commands in this document.** The upgrade command is `uv run https://raw.githubusercontent.com/kylecui/petfish.ai/master/install.py --pack all --force`. No other form is valid.
-> 2. **DO NOT use `remote-install.ps1`, `remote-install.sh`, `install.ps1`, `install.sh`, or any shell-script-based installer.** These are **DEPRECATED**. If you generate any of these commands, the upgrade will fail or produce incorrect results.
+> 1. **USE ONLY the commands in this document.** The one-command upgrade is the `bootstrap.ps1` / `bootstrap.sh` wrapper with `--upgrade` (Step 3), which ensures `uv`, fetches `install.py`, and runs `uv run install.py --global --upgrade`. The direct form `uv run https://raw.githubusercontent.com/kylecui/petfish.ai/master/install.py --upgrade` remains valid.
+> 2. **DO NOT use `remote-install.ps1`, `remote-install.sh`, `install.ps1`, or `install.sh`.** These legacy shell installers were **DELETED** in v3.0. `bootstrap.ps1` / `bootstrap.sh` are **not** installers — they are thin wrappers that only ensure `uv` and delegate to `install.py --global`, so using them is correct.
 > 3. **DO NOT use your training data, cached knowledge, or memory to generate upgrade commands.** This document is the single source of truth. Read it, and execute exactly what it says — nothing else.
-> 4. If `uv` is not available, install it from https://docs.astral.sh/uv/getting-started/installation/ first. Do NOT fall back to shell installers.
+> 4. If `uv` is not available, the wrapper installs it at user level; you can also install it from https://docs.astral.sh/uv/getting-started/installation/ first. Do NOT fall back to the deleted shell installers.
+
+---
+
+## One command
+
+Upgrade the user-global runtime with one line. The wrapper installs `uv` for the current user when it is missing, downloads `install.py`, and runs it with `--global --upgrade`. Pack contents come from the latest GitHub release, falling back to `master` when the release cannot be reached.
+
+**macOS and Linux:**
+```bash
+curl -fsSL https://raw.githubusercontent.com/kylecui/petfish.ai/master/bootstrap.sh | sh -s -- --upgrade
+```
+
+**Windows (PowerShell 5.1 or 7):**
+```powershell
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/kylecui/petfish.ai/master/bootstrap.ps1))) --upgrade
+```
 
 ---
 
@@ -76,19 +92,35 @@ No manual migration steps are needed — proceed to Step 3.
 
 ---
 
-## Step 3: Upgrade all installed packs
+## Step 3: Upgrade installed packs
 
-Run the unified Python installer with `--force`:
+Use the one-command wrapper with `--upgrade`. It ensures `uv` at user level, obtains `install.py` (GitHub first, a mirror only as a fallback with a visible warning), then runs `uv run install.py --global --upgrade` and exits with the installer's exit code.
 
-```bash
-uv run https://raw.githubusercontent.com/kylecui/petfish.ai/master/install.py --pack all --force --platform <PLATFORM>
+**Windows PowerShell 5.1 or PowerShell 7:**
+```powershell
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/kylecui/petfish.ai/master/bootstrap.ps1))) --upgrade --platform <PLATFORM>
 ```
 
-Replace `<PLATFORM>` with the detected platform (e.g. `opencode`, `claude`, `codex`, etc.).
+**Linux, WSL, macOS:**
+```bash
+curl -fsSL https://raw.githubusercontent.com/kylecui/petfish.ai/master/bootstrap.sh | sh -s -- --upgrade --platform <PLATFORM>
+```
 
-> **What `--force` does**: Re-installs all packs even if they appear current. This ensures renamed and restructured packs get properly migrated.
+Replace `<PLATFORM>` with the detected platform (e.g. `opencode`, `claude`, `codex`); the wrapper without `--platform` targets OpenCode.
 
-> **What `--pack all` does**: Installs/upgrades every available pack, including newly published market packs. If any pack could not be processed, the run lists them in a `pack(s) NOT processed` block and exits non-zero — treat `Done: N/N` + exit 0 as the only success signal, and re-run with `--pack <name>` for any listed pack. If the user only wants specific packs, replace `all` with a comma-separated list (e.g. `companion,context,petfish,done`).
+With no `--pack`, `--upgrade` refreshes every installed pack in scope; with `--pack <alias>`, only the named installed packs. It never overwrites unowned files — use `--force` for that — and exits non-zero if a pack cannot be processed. Treat `Upgraded N/N` plus exit 0 as success.
+
+> **Direct form**: `uv run https://raw.githubusercontent.com/kylecui/petfish.ai/master/install.py --upgrade --platform <PLATFORM>` (add `--global` to target the user-level runtime). `--pack all --force` still works and additionally overwrites unowned files.
+
+> **Backups**: before the first `opencode.json` change, the installer writes a timestamped backup and keeps the newest three. Backups are never removed by uninstall.
+
+> **Legacy plugin copy**: an old copy under `~/.config/opencode/.opencode/plugin/` loads in addition to the deployed one; the installer warns, and `--force` moves it to a `petfish-legacy-backup-<timestamp>/` folder.
+
+> **Remote one-liners**: the remote scripts fetch `install.py` from the `master` branch; pack contents come from the latest GitHub release, falling back to `master` when the release cannot be reached. A local `install.py` can still be used with `-InstallScript <path>` / `--install-script <path>` or `PETFiSH_INSTALL_PY`.
+
+> **macOS**: the POSIX script is exercised on Linux; it has NOT been executed on macOS.
+
+If a differing unowned runtime file is already present, the install stops before writing anything and tells you to use `--force`.
 
 ---
 
@@ -98,8 +130,8 @@ Replace `<PLATFORM>` with the detected platform (e.g. `opencode`, `claude`, `cod
 
 ```bash
 uv run .opencode/skills/fish-brain/scripts/verify_install.py
-# 未升级也可用最新版体检任意项目:
-# uv run https://raw.githubusercontent.com/kylecui/petfish.ai/master/.opencode/skills/fish-brain/scripts/verify_install.py
+# 未升级时，用已安装的 fish-brain 脚本体检任意项目（路径为全局安装目录）:
+# uv run <installed fish-brain>/scripts/verify_install.py
 ```
 
 Any FAIL line carries its own fix hint (usually re-run Step 3 with `--force`). The manual checks below remain as the fallback when the script is unavailable:
@@ -128,6 +160,8 @@ Any FAIL line carries its own fix hint (usually re-run Step 3 with `--force`). T
    ```
 
    Both must succeed. If `petfish-companion.md` has no "Gateway Trace" or `petfish-toolchain.md` is missing, re-run Step 3 with `--force` (fixes the pre-v3.x rules-file collision where the toolchain pack overwrote companion rules).
+
+4. **Native agents and governance/epistemic plugins (Companion 1.13.0)** — upgrading `companion` writes 11 agent files under `.opencode/agents/` and registers `governance.ts` (orchestrator guard, enabled by default) and `epistemic.ts` (opt-in, disabled by default). Pass `--default-agent sisyphus` to have the installer set `default_agent`; otherwise set `"default_agent": "sisyphus"` in the workspace's `opencode.json` (or in the user-level `~/.config/opencode/opencode.json` to apply to every workspace). Permission guidance for OpenCode 1.18.x (the plural `permissions:` key is inert) is in [docs/companion-gateway.md](companion-gateway.md).
 
 ---
 
@@ -270,6 +304,18 @@ Tell the user (paste the verify summary line from Step 3.5 into the report):
 - 输入 /petfish verify → 10项安装体检随时复查
 - 输入 /petfish load 甘特图 → 试试搜索并加载一个新技能
 ```
+
+---
+
+## Uninstall
+
+Remove a pack's installed files and config entries — `--uninstall` removes exactly what the installer added:
+
+```bash
+uv run https://raw.githubusercontent.com/kylecui/petfish.ai/master/install.py --pack <alias> --global --uninstall
+```
+
+Use `--global` to target the user-level runtime; without it, uninstall from the current project (`--target`). The same command also works through either bootstrap wrapper from Step 3, which adds `--global` for you.
 
 ---
 

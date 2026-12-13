@@ -10,35 +10,9 @@
 
 **以下流程在处理用户消息之前强制执行，无例外。**
 
-### Step 0: Mode Read（项目模式）
+### Step 0: Mode Read（项目模式，插件注入）
 
-每次session首条消息时，读取 `.opencode/project-mode.yaml`（如存在）：
-
-```yaml
-# .opencode/project-mode.yaml
-depth: balanced       # urgent | balanced | thorough
-rigor: false          # true | false (forced true when depth=thorough)
-```
-
-**Depth行为修改：**
-
-| Depth | Bug处理 | 依赖问题 | 搜索策略 | 失败响应 |
-|---|---|---|---|---|
-| urgent | 先绕过，记TODO | 用替代方案 | 第一个可信结果 | 快速修→继续 |
-| balanced | 正常调试流程 | 理解基础后修复 | 2-3来源 | 标准流程 |
-| thorough | 必须找根因 | 全影响分析 | 多源交叉验证 | 证据驱动修复 |
-
-**Session内切换（不写文件）：**
-
-用户说以下关键词时，在当前session内切换模式（下次session自动恢复文件配置）：
-
-- urgent: "紧急", "urgent", "快速", "先凑合", "workaround", "临时方案"
-- balanced: "正常", "balanced", "标准流程"
-- thorough: "仔细", "thorough", "root cause", "根因", "彻底"
-- rigor on: "严谨", "rigor", "严格", "先计划", "plan first", "谨慎"
-- rigor off: "快做", "直接做", "skip plan", "不用计划"
-
-**文件不存在时**：默认 `depth: balanced, rigor: false`，不阻塞。
+模式（`.opencode/project-mode.yaml` 的 depth/rigor）现由 companion-gateway 插件机械读取并以 `**Mode**: depth=… rigor=…` 注入，governance 插件（`lib/plugin/lib/config.ts`）同样解析；agent 不再手读该文件。session 内关键词切换仍有效：urgent（紧急/快速/workaround…）、balanced（正常/标准流程）、thorough（仔细/根因/彻底…）、rigor on（严谨/严格/先计划…）、rigor off（快做/直接做/不用计划）。trace 字段 `step0=<depth>/<rigor>` 仍必须用注入值输出。
 
 ### Step 1: Topic Check（话题归属）
 
@@ -54,33 +28,9 @@ Topic context由 `system-prompt-context-inject` 插件注入到system prompt的c
 
 **MCP不可用时**：插件注入仍可用（来自磁盘缓存），仅MCP工具调用不可用。每次会话最多提示一次"⚠ fish-trail MCP未连接"。
 
-### Step 1.5: Failure Signal Detection (Tier 0)
+### Step 1.5: Failure Signal Detection (Tier 0，插件注入）
 
-扫描**上一轮assistant回复**和工具错误输出，检测已知失败模式。命中时推荐可解决该问题的skill/MCP。
-
-**触发条件（全部满足）：**
-
-1. 上一轮assistant明确承认无法完成（"无法"、"cannot"、"I don't have access"）或工具返回已知错误模式
-2. 存在一个已知skill/MCP可以解决该类失败
-3. 该信号本session未推荐过（去重）
-4. 对应skill/pack未安装
-
-**信号 → Skill 映射：**
-
-| 失败模式 | 匹配正则 | 推荐Pack |
-|---------|---------|---------|
-| PDF/PPTX读取失败 | `无法(打开\|读取\|解析).*(PDF\|PPTX\|PPT\|幻灯片)` | ppt |
-| 部署/Docker失败 | `(deploy\|部署\|Docker).*(fail\|失败\|error\|错误)` | deploy |
-| 测试生成困难 | `(测试用例\|test case).*(无法\|不确定\|需要).*生成` | testdocs |
-| 研究深度不足 | `(需要更多\|证据不足\|无法确认).*(来源\|evidence\|文献)` | research |
-| 上下文污染 | `(上下文\|context).*(混乱\|污染\|冲突\|drift)` | context |
-
-**输出格式：**
-```
-💡 检测到上轮失败信号 — <pack>-skill 可以处理此类问题。安装: /petfish install <pack>
-```
-
-**实现位置：** `catalog_query.py --check-failures "<上轮assistant文本片段>"`
+检测现由 companion-gateway 插件（`detectFailureSignal()`）机械运行，命中已知失败类时注入 `**⚠ Failure Signal**`；agent 只对注入的信号行动。trace 字段 `step1.5=<class>`（或 `-`）仍必须输出。
 
 ### Step 2: Skill Sense（能力缺口检测）
 
@@ -166,9 +116,9 @@ Tier 1和Tier 2均未命中 → 不输出任何推荐。
 🐟 [trace] step0=balanced/false | step1=continue/low | step1.5=- | step2=- | step2.5=non-eval | step2.6=notes:0/3 | violations=0
 ```
 
-- `step0=depth/rigor` — 模式读取
+- `step0=depth/rigor` — 模式读取（value supplied by plugin injection）
 - `step1=relation/risk` — 话题检测
-- `step1.5=failure_class` 或 `-`（无信号）
+- `step1.5=failure_class` 或 `-`（无信号）（value supplied by plugin injection）
 - `step2=skill` 或 `-`（无缺口）
 - `step2.5=eval` 或 `non-eval`
 - `step2.6=notes:hit/total`（本session命中笔记数/总笔记数）
@@ -182,7 +132,7 @@ Tier 1和Tier 2均未命中 → 不输出任何推荐。
 
 用户可随时验证：
 ```bash
-uv run .opencode/skills/petfish-companion/validators/verify_trace.py --last 10
+uv run packs/core/petfish-companion-skill/.opencode/skills/fish-brain/validators/verify_trace.py --last 10
 ```
 
 ### Step 2.5: Anti-Sycophancy Check（反迎合检查）
@@ -530,6 +480,7 @@ Todo系统追踪的是agent可自主完成的工作，不是用户决策或外�
 ### 关键陷阱：安装器唯一化后的触点
 
 - **统一Python安装器**（`install.py`，唯一）：通过 `uv run` 远程执行，PEP 723 inline script自动引导，内置镜像回退（`ghfast.top` → `ghproxy.com`），通过 petfish-market 动态解析可选 pack。
+- **`bootstrap.ps1` / `bootstrap.sh`**：薄包装，仅确保 `uv` 用户级可用并委托 `uv run install.py --global`，自身**不是**安装器；可用 `-InstallScript` / `--install-script` 或 `PETFiSH_INSTALL_PY` 指向本地 `install.py`。
 - **4个legacy shell安装器**（`install.ps1`、`install.sh`、`remote-install.ps1`、`remote-install.sh`）已于 **v3.0 删除**。任何文档、脚本或工具仍引用它们即为过时。
 - **v1.4市场分发**：可选pack（`packs/optional/`）通过petfish-market分发，`install.py` 通过 `query_market_index()` 自动解析。核心pack（`packs/core/`）仍直接从petfish.ai仓库下载。
 

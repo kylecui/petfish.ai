@@ -11,7 +11,7 @@
 **Your AI Companion**
 From first commit to final delivery, PEtFiSh is always there.
 ```text
-><(((^>  PEtFiSh v1.9
+><(((^>  PEtFiSh v3.9.0
 
 Always Present   Companion Gateway in every interaction
 Guarding         Sense gaps, guard context, block pollution
@@ -28,21 +28,44 @@ Not a toolbox. A companion. Tools get called. PEtFiSh is always there.
 ---
 
 ## Quick Start
-1. Install `init` and `companion`.
-2. Run `/initproject` in your project.
-3. Pick a profile; PEtFiSh installs matching packs.
-4. Start working; Companion Gateway is now active.
+
+One command installs or upgrades the user-global runtime (skills, agents, plugins, MCP servers) and registers it in your OpenCode config. Run it, then restart OpenCode. The first start of OpenCode after the install downloads the plugin SDK and can take a minute or two.
+
+**Windows PowerShell 5.1 or PowerShell 7:**
+```powershell
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/kylecui/petfish.ai/master/bootstrap.ps1))) --pack init,companion
+```
+
+**Linux, WSL, macOS:**
+```bash
+curl -fsSL https://raw.githubusercontent.com/kylecui/petfish.ai/master/bootstrap.sh | sh -s -- --pack init,companion
+```
+
+The POSIX script has been verified on Linux; it has not yet been executed on macOS.
+
+If GitHub is hard to reach on macOS or Linux, prefix the raw URL with the mirror:
+
+```bash
+curl -fsSL https://ghfast.top/https://raw.githubusercontent.com/kylecui/petfish.ai/master/bootstrap.sh | sh -s -- --pack init,companion
+```
+
+To test a branch before a release, put the branch name in the URL and add `--branch <branch>`:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/kylecui/petfish.ai/<branch>/bootstrap.sh | sh -s -- --branch <branch> --pack init,companion
+```
+
+```powershell
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/kylecui/petfish.ai/<branch>/bootstrap.ps1))) --branch <branch> --pack init,companion
+```
+
+Add `--default-agent sisyphus` to start every session with the orchestrator persona. Then run `/initproject` in your project, pick a profile, and PEtFiSh installs the matching packs. Companion Gateway is now active.
 
 **Tell your AI agent:**
 ```text
 Install PEtFiSh by following: https://raw.githubusercontent.com/kylecui/petfish.ai/master/docs/agent-install.md
 ```
-> ⚠️ The agent MUST read and follow that guide exactly. The only supported install command is `uv run install.py` (shown below). Legacy shell-script installers have been **deleted** in v3.0 — `install.py` is the sole installer.
-
-**Or run directly:**
-```bash
-uv run https://raw.githubusercontent.com/kylecui/petfish.ai/master/install.py --pack init,companion --detect
-```
+> ⚠️ The agent MUST read and follow that guide exactly. Legacy shell-script installers were **deleted** in v3.0; `install.py` is the sole installer, and `bootstrap.ps1` / `bootstrap.sh` are thin wrappers that only ensure `uv` and delegate to `uv run install.py --global`.
 
 ---
 
@@ -95,6 +118,8 @@ fish-market  — Search across external sources (鱼市)
 | `fish-brain` | Orchestration, sensing, and routing | `catalog_query.py`, `check_installed.py`, `detect_platform.py` |
 | `fish-market` | Search across external sources | `marketplace_search.py` |
 
+> The `companion` pack (1.13.0) also ships 11 native OpenCode agents (flat `.md` files under `.opencode/agents/`) and registers three plugin entrypoints: `companion-gateway.ts` (Gateway), `governance.ts` (orchestrator guard, enabled by default), and `epistemic.ts` (opt-in, disabled by default). See [docs/companion-gateway.md](docs/companion-gateway.md).
+
 ### 9 Toolchain Skills (`toolchain` pack)
 ```text
 Skill Lifecycle Pipeline
@@ -122,7 +147,7 @@ mine → author → lint → audit → gate → publish → optimize → eval
 | Alias | Purpose | Scale |
 |---|---|---|
 | `init` | Project initializer and `/initproject` wizard | Global default |
-| `companion` | Companion Gateway, `/petfish`, and 2 core skills (fish-brain, fish-market) | Global default |
+| `companion` | Companion Gateway, `/petfish`, 2 core skills (fish-brain, fish-market), 11 native agents, and governance/epistemic plugins | Global default |
 | `petfish` | Writing style and rewrite guidance — 3 skills: `petfish-style-rewriter`, `de-ai-detector`, `style-extractor` | Global default |
 | `toolchain` | Skill lifecycle pipeline — 9 skills for authoring, linting, auditing, publishing, and market distribution | Global default |
 
@@ -227,15 +252,24 @@ See [docs/online-projects.md](docs/online-projects.md) for full documentation an
 ---
 
 ## Install Commands
-### Remote Install
-```bash
-uv run https://raw.githubusercontent.com/kylecui/petfish.ai/master/install.py --pack <alias> --platform <PLATFORM>
+### One-command install or upgrade
+```powershell
+# Windows PowerShell 5.1 or PowerShell 7
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/kylecui/petfish.ai/master/bootstrap.ps1))) --pack <alias>
 ```
+```bash
+# Linux, WSL, macOS
+curl -fsSL https://raw.githubusercontent.com/kylecui/petfish.ai/master/bootstrap.sh | sh -s -- --pack <alias>
+```
+The wrapper ensures `uv` at user level (`<home>/.local/bin`, no sudo, no profile edits because it sets `UV_NO_MODIFY_PATH=1`), obtains `install.py` (GitHub first, a mirror only as a fallback with a visible warning), then runs `uv run install.py --global ...` and exits with the installer's exit code. Add `--default-agent sisyphus` to set the OpenCode `default_agent`; omit it to leave your current default untouched. A local `install.py` can be used with `-InstallScript <path>` / `--install-script <path>` or `PETFiSH_INSTALL_PY`.
+
+> The remote one-liner fetches the installer from the `master` branch; pack contents come from the latest GitHub release, falling back to `master` when the release cannot be reached.
 
 ### Local Install (from cloned repo)
 ```bash
 git clone https://github.com/kylecui/petfish.ai.git
-uv run ./petfish.ai/install.py --pack <alias> --platform <PLATFORM> --target .
+cd petfish.ai
+uv run ./install.py --pack <alias> --platform <PLATFORM> --target .
 ```
 
 ### List Available Packs
@@ -261,23 +295,27 @@ See [docs/agent-install.md](docs/agent-install.md) for full install instructions
 ---
 
 ## Upgrade
-Run `/petfish upgrade` to see the upgrade command, or re-run with `--force`:
+Run `/petfish upgrade`, or use the same one-command wrapper with `--upgrade`:
+```powershell
+# Windows PowerShell 5.1 or PowerShell 7
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/kylecui/petfish.ai/master/bootstrap.ps1))) --upgrade
+```
+```bash
+# Linux, WSL, macOS
+curl -fsSL https://raw.githubusercontent.com/kylecui/petfish.ai/master/bootstrap.sh | sh -s -- --upgrade
+```
+`--upgrade` refreshes the files the installer owns and never overwrites unowned files (`--force` does). With no `--pack`, it upgrades every pack in scope; with `--pack <alias>`, only the named installed packs. It exits non-zero if a pack cannot be processed.
+
 ```text
 Upgrade PEtFiSh by following: https://raw.githubusercontent.com/kylecui/petfish.ai/master/docs/agent-upgrade.md
 ```
-
-```bash
-uv run https://raw.githubusercontent.com/kylecui/petfish.ai/master/install.py --pack all --force --platform <PLATFORM>
-```
-
-Without `--force`, current packs are skipped, available updates are reported, and missing packs still install normally.
 
 ---
 
 ## Global vs Project Install
 
-- **Global** (`--global`): installs skills and commands to the user-level directory. `init` and `companion` default to global.
-- **Project** (default): installs to the target project's platform-specific directory with instructions merge, config merge, and registry tracking.
+- **Global** (`--global`, used by the one-command wrapper): for OpenCode it installs into `~/.config/opencode` — `agents/`, `plugin/` (with `plugin/lib/`), `mcp/<server>/`, `skills/`, `commands/`, `skill-index.json`, and `installed-packs.json`. It edits `opencode.json` only to add the pack's MCP servers (absolute paths to `uv` and the server script), `plugin` tuples for plugins that need options, and `default_agent` when `--default-agent` is given. Other entries are never removed or rewritten; a timestamped backup is written before the first change and the newest three backups are kept.
+- **Project** (default without `--global`): installs to the target project's platform-specific directory with instructions merge, config merge, and registry tracking.
 
 ---
 
@@ -368,6 +406,12 @@ petfish.ai/
 ---
 
 ## Version History
+
+### v3.9 — One-command install, governance companion, model router
+
+- **Companion 1.13.0**: The `companion` pack now ships the governance plugin (default enabled), the epistemic plugin (default disabled), and 11 native OpenCode agents installed as flat `.md` files under `.opencode/agents/` — `sisyphus` and `atlas` are primary-capable; `oracle`, `metis`, `momus`, `prometheus`, `explore`, `librarian`, `sisyphus-junior`, `multimodal-looker`, `hephaestus` are subagents. Agent files are portable (no model pins, no machine-specific paths); bind a model per agent in the project `opencode.json` under `agent.<id>.model`, and pass `--default-agent sisyphus` (or set `default_agent` yourself). Adds the orchestrator guard (direct writes blocked outside `.sisyphus/`/`.petfish/`/`.opencode/`, a 4-read budget, and mutating-shell blocking for `sisyphus`/`atlas`), the opt-in epistemic loop, permission-model guidance for OpenCode 1.18.x (the plural `permissions:` key is inert), and — as tooling of the PEtFiSh development repository, not installed with any pack — the `env_switch.py` / `verify_container.py` / `prompt_evolution.py` scripts. See [docs/companion-gateway.md](docs/companion-gateway.md).
+
+- **v3.9.0**: One-command install for macOS, Linux and Windows — `curl -fsSL https://raw.githubusercontent.com/kylecui/petfish.ai/master/bootstrap.sh | sh -s -- --pack init,companion` and `& ([scriptblock]::Create((irm https://raw.githubusercontent.com/kylecui/petfish.ai/master/bootstrap.ps1))) --pack init,companion`, with the same commands plus `--upgrade`, `--branch <ref>` for testing a branch before a release, and the `https://ghfast.top/` mirror; macOS was not executed. `bootstrap.sh`/`bootstrap.ps1` ensure `uv` at user level, fetch `install.py` and run it with `--global`; the default pack is added only for a plain install so `--upgrade` and `--uninstall` cover every pack in scope, and the Windows wrapper reads `$args`, re-joins comma-split values and removes its temporary files on every exit. `install.py` adds `--global`, `--upgrade`, `--default-agent`, latest-release remote source, one plan per operation, file ownership in the registry, journaled atomic config writes, and keeps development artifacts out of workspaces. Companion 1.13.0 adds the `model-router` plugin (a valid reasoning effort per provider family; never changes model, provider or temperature; fails open) and idempotent system-prompt injection. The context pack adds a three-state enable gate (an absent key means on), `topic-context-filter` shadow mode, plugin version and turn count in `injected-block-state.json`, and a `/petfish` verify warning on silent-off injection. `scripts/pre_release_check.py` gates installed payload, companion parity, topic plugin parity and the manifest channel with a strict version increase.
 
 ### v3.7 — Code Review Annotate
 

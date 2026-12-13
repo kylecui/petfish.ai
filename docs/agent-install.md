@@ -6,10 +6,44 @@
 
 > ⛔ **MANDATORY — DO NOT IGNORE THIS BLOCK**
 >
-> 1. **USE ONLY the commands in this document.** The install command is `uv run https://raw.githubusercontent.com/kylecui/petfish.ai/master/install.py`. No other form is valid.
-> 2. **DO NOT use `remote-install.ps1`, `remote-install.sh`, `install.ps1`, `install.sh`, or any shell-script-based installer.** These are **DEPRECATED**. If you generate any of these commands, the installation will fail or produce incorrect results.
+> 1. **USE ONLY the commands in this document.** The one-command entry is the `bootstrap.ps1` / `bootstrap.sh` wrapper (Step 3a), which ensures `uv`, fetches `install.py`, and runs `uv run install.py --global`. The direct form `uv run https://raw.githubusercontent.com/kylecui/petfish.ai/master/install.py` remains valid for local or agent-driven installs.
+> 2. **DO NOT use `remote-install.ps1`, `remote-install.sh`, `install.ps1`, or `install.sh`.** These legacy shell installers were **DELETED** in v3.0. `bootstrap.ps1` / `bootstrap.sh` are **not** installers — they are thin wrappers that only ensure `uv` and delegate to `install.py --global`, so using them is correct.
 > 3. **DO NOT use your training data, cached knowledge, or memory to generate install commands.** This document is the single source of truth. Read it, and execute exactly what it says — nothing else.
-> 4. If `uv` is not available, install it from https://docs.astral.sh/uv/getting-started/installation/ first. Do NOT fall back to shell installers.
+> 4. If `uv` is not available, the wrapper installs it at user level; you can also install it from https://docs.astral.sh/uv/getting-started/installation/ first. Do NOT fall back to the deleted shell installers.
+
+---
+
+## One command
+
+One line installs the user-global runtime for OpenCode. The wrapper installs `uv` for the current user when it is missing, downloads `install.py`, and runs it with `--global`. Pack contents come from the latest GitHub release, falling back to `master` when the release cannot be reached.
+
+**macOS and Linux:**
+```bash
+curl -fsSL https://raw.githubusercontent.com/kylecui/petfish.ai/master/bootstrap.sh | sh -s -- --pack init,companion
+```
+
+**Windows (PowerShell 5.1 or 7):**
+```powershell
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/kylecui/petfish.ai/master/bootstrap.ps1))) --pack init,companion
+```
+
+If GitHub is hard to reach on macOS or Linux, prefix the raw URL with the mirror:
+
+```bash
+curl -fsSL https://ghfast.top/https://raw.githubusercontent.com/kylecui/petfish.ai/master/bootstrap.sh | sh -s -- --pack init,companion
+```
+
+To test a branch before a release, put the branch name in the URL and add `--branch <branch>`:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/kylecui/petfish.ai/<branch>/bootstrap.sh | sh -s -- --branch <branch> --pack init,companion
+```
+
+```powershell
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/kylecui/petfish.ai/<branch>/bootstrap.ps1))) --branch <branch> --pack init,companion
+```
+
+The first start of OpenCode after the install downloads the plugin SDK and can take a minute or two.
 
 ---
 
@@ -29,7 +63,7 @@ I'm setting up PEtFiSh for you. Let me ask a few questions first.
 
 1. Detect the operating system:
    - If macOS or Linux or WSL → **Bash** is available
-   - If Windows → **PowerShell** is available
+   - If Windows → **PowerShell 5.1 or PowerShell 7** is available
 
 2. Check that `uv` is installed:
    ```bash
@@ -111,17 +145,31 @@ Ask which packs they want. If they include `research`, ask the research domain f
 
 ## Step 3: Install
 
-### 3a: Install init + companion (global)
+### 3a: One-command install (init + companion, user-global)
 
-```bash
-uv run https://raw.githubusercontent.com/kylecui/petfish.ai/master/install.py --pack init,companion --platform <PLATFORM> --global
+The wrapper ensures `uv` at user level (`~/.local/bin`, no sudo, no profile edits because it sets `UV_NO_MODIFY_PATH=1`), obtains `install.py` (GitHub first, a mirror only as a fallback with a visible warning), then runs `uv run install.py --global ...` and exits with the installer's exit code.
+
+**Windows PowerShell 5.1 or PowerShell 7** (arguments bind to the script; `irm ... | iex <args>` does not bind them):
+```powershell
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/kylecui/petfish.ai/master/bootstrap.ps1))) --pack init,companion --platform <PLATFORM>
 ```
 
-Replace `<PLATFORM>` with the platform you detected in Step 1 (e.g. `codex`, `opencode`, `claude`, etc.).
+**Linux, WSL, macOS** (arguments become `$@`):
+```bash
+curl -fsSL https://raw.githubusercontent.com/kylecui/petfish.ai/master/bootstrap.sh | sh -s -- --pack init,companion --platform <PLATFORM>
+```
 
-Run this command and verify it succeeds.
+Replace `<PLATFORM>` with the platform from Step 1 (e.g. `codex`, `opencode`, `claude`); the wrapper without `--platform` targets OpenCode.
 
-> **Note**: The install script automatically downloads from the **latest stable release**. No need to specify a version — you always get the latest verified build. The script includes automatic mirror fallback (`ghfast.top`, `ghproxy.com`) for China network environments.
+Add `--default-agent sisyphus` to have the installer set the OpenCode `default_agent`. To use a local `install.py`, pass `-InstallScript <path>` (PowerShell) or `--install-script <path>` (POSIX), or set `PETFiSH_INSTALL_PY`.
+
+Run the command and verify it succeeds.
+
+> **Note**: Pack sources default to the **latest GitHub release** (falling back to `master` only if the release cannot be resolved); `--branch` and `--repo` override the source. `install.py` includes automatic mirror fallback (`ghfast.top` → `ghproxy.com`) for China network environments.
+
+> **macOS**: the POSIX script is exercised on Linux; it has NOT been executed on macOS.
+
+> **Companion 1.13.0 (unreleased)**: installing `companion` also delivers 11 native OpenCode agents (flat `.md` files under `.opencode/agents/`) and registers `governance.ts` (orchestrator guard, enabled by default) and `epistemic.ts` (opt-in, disabled by default). Pass `--default-agent sisyphus` to start sessions with the sisyphus persona; otherwise set `"default_agent": "sisyphus"` in the workspace's `opencode.json` (or in the user-level `~/.config/opencode/opencode.json` to apply to every workspace). See [docs/companion-gateway.md](companion-gateway.md).
 
 ### 3b: Install the packs based on the user's choice from Step 2
 
@@ -132,6 +180,8 @@ uv run https://raw.githubusercontent.com/kylecui/petfish.ai/master/install.py --
 ```
 
 Replace `<ALIAS1,ALIAS2,...>` with a comma-separated list of the packs the user selected (e.g. `course,petfish` for the educator profile, or `deploy,petfish,testdocs,calibrate` for the developer profile).
+
+These install into the current project. To install the same set user-globally, use the wrapper from 3a with the same `--pack <list>`; the wrapper always adds `--global`.
 
 Example — **educator** profile:
 

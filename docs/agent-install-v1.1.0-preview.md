@@ -1,3 +1,7 @@
+> **⚠️ 历史文档 — 已过时。** 本文是 v1.1.0 的预览快照。文中出现的 `remote-install.sh`、`remote-install.ps1` 已在 v3.0 删除，不再可用。当前安装方式见 [agent-install.md](agent-install.md)。
+
+---
+
 # PEtFiSh v1.1.0 Preview — Fish Trail Tiered Memory v2
 
 > **⚠️ PRE-RELEASE — 测试版本，不影响稳定版安装。**

@@ -18,6 +18,229 @@
       "skill-usage-tracker": "allow"
     }
   },
+  "agent": {
+    "sisyphus": {
+      "model": "zhipuai-coding-plan/glm-5.3-flash",
+      "permission": {
+        "external_directory": {
+          "D:/MyWorkSpaces/epistemic-harness/*": "allow",
+          "D:/MyWorkSpaces/epistemic-harness": "allow",
+          "C:/Users/崔崟/.config/opencode/*": "allow",
+          "C:/Users/kylecui/.config/opencode/*": "allow",
+          "C:/Users/崔崟/AppData/Local/Temp/opencode/*": "allow",
+          "C:/Users/kylecui/AppData/Local/Temp/opencode/*": "allow",
+          "C:/Users/崔崟/.local/share/opencode/tool-output/*": "allow",
+          "C:/Users/kylecui/.local/share/opencode/tool-output/*": "allow"
+        }
+      }
+    },
+    "atlas": {
+      "model": "zhipuai-coding-plan/glm-5.4",
+      "permission": {
+        "external_directory": {
+          "D:/MyWorkSpaces/epistemic-harness/*": "allow",
+          "D:/MyWorkSpaces/epistemic-harness": "allow",
+          "C:/Users/崔崟/.config/opencode/*": "allow",
+          "C:/Users/kylecui/.config/opencode/*": "allow",
+          "C:/Users/崔崟/AppData/Local/Temp/opencode/*": "allow",
+          "C:/Users/kylecui/AppData/Local/Temp/opencode/*": "allow",
+          "C:/Users/崔崟/.local/share/opencode/tool-output/*": "allow",
+          "C:/Users/kylecui/.local/share/opencode/tool-output/*": "allow"
+        }
+      }
+    },
+    "sisyphus-junior": {
+      "model": "opencode-go/deepseek-v4.1-flash",
+      "permission": {
+        "external_directory": {
+          "D:/MyWorkSpaces/epistemic-harness/*": "allow",
+          "D:/MyWorkSpaces/epistemic-harness": "allow",
+          "C:/Users/崔崟/.config/opencode/*": "allow",
+          "C:/Users/kylecui/.config/opencode/*": "allow",
+          "C:/Users/崔崟/AppData/Local/Temp/opencode/*": "allow",
+          "C:/Users/kylecui/AppData/Local/Temp/opencode/*": "allow",
+          "C:/Users/崔崟/.local/share/opencode/tool-output/*": "allow",
+          "C:/Users/kylecui/.local/share/opencode/tool-output/*": "allow"
+        }
+      }
+    },
+    "hephaestus": {
+      "model": "opencode-go/deepseek-v4.1-flash",
+      "permission": {
+        "external_directory": {
+          "D:/MyWorkSpaces/epistemic-harness/*": "allow",
+          "D:/MyWorkSpaces/epistemic-harness": "allow",
+          "C:/Users/崔崟/.config/opencode/*": "allow",
+          "C:/Users/kylecui/.config/opencode/*": "allow",
+          "C:/Users/崔崟/AppData/Local/Temp/opencode/*": "allow",
+          "C:/Users/kylecui/AppData/Local/Temp/opencode/*": "allow",
+          "C:/Users/崔崟/.local/share/opencode/tool-output/*": "allow",
+          "C:/Users/kylecui/.local/share/opencode/tool-output/*": "allow"
+        }
+      }
+    },
+    "oracle": {
+      "model": "kimi-code-plan-cn/k3.1-pro",
+      "permission": {
+        "external_directory": {
+          "D:/MyWorkSpaces/epistemic-harness/*": "allow",
+          "D:/MyWorkSpaces/epistemic-harness": "allow",
+          "C:/Users/崔崟/.config/opencode/*": "allow",
+          "C:/Users/kylecui/.config/opencode/*": "allow",
+          "C:/Users/崔崟/AppData/Local/Temp/opencode/*": "allow",
+          "C:/Users/kylecui/AppData/Local/Temp/opencode/*": "allow",
+          "C:/Users/崔崟/.local/share/opencode/tool-output/*": "allow",
+          "C:/Users/kylecui/.local/share/opencode/tool-output/*": "allow"
+        }
+      }
+    },
+    "metis": {
+      "model": "zhipuai-coding-plan/glm-5.4",
+      "permission": {
+        "external_directory": {
+          "D:/MyWorkSpaces/epistemic-harness/*": "allow",
+          "D:/MyWorkSpaces/epistemic-harness": "allow",
+          "C:/Users/崔崟/.config/opencode/*": "allow",
+          "C:/Users/kylecui/.config/opencode/*": "allow",
+          "C:/Users/崔崟/AppData/Local/Temp/opencode/*": "allow",
+          "C:/Users/kylecui/AppData/Local/Temp/opencode/*": "allow",
+          "C:/Users/崔崟/.local/share/opencode/tool-output/*": "allow",
+          "C:/Users/kylecui/.local/share/opencode/tool-output/*": "allow"
+        }
+      }
+    },
+    "momus": {
+      "model": "zhipuai-coding-plan/glm-5.4",
+      "permission": {
+        "external_directory": {
+          "D:/MyWorkSpaces/epistemic-harness/*": "allow",
+          "D:/MyWorkSpaces/epistemic-harness": "allow",
+          "C:/Users/崔崟/.config/opencode/*": "allow",
+          "C:/Users/kylecui/.config/opencode/*": "allow",
+          "C:/Users/崔崟/AppData/Local/Temp/opencode/*": "allow",
+          "C:/Users/kylecui/AppData/Local/Temp/opencode/*": "allow",
+          "C:/Users/崔崟/.local/share/opencode/tool-output/*": "allow",
+          "C:/Users/kylecui/.local/share/opencode/tool-output/*": "allow"
+        }
+      }
+    },
+    "prometheus": {
+      "model": "zhipuai-coding-plan/glm-5.4",
+      "permission": {
+        "external_directory": {
+          "D:/MyWorkSpaces/epistemic-harness/*": "allow",
+          "D:/MyWorkSpaces/epistemic-harness": "allow",
+          "C:/Users/崔崟/.config/opencode/*": "allow",
+          "C:/Users/kylecui/.config/opencode/*": "allow",
+          "C:/Users/崔崟/AppData/Local/Temp/opencode/*": "allow",
+          "C:/Users/kylecui/AppData/Local/Temp/opencode/*": "allow",
+          "C:/Users/崔崟/.local/share/opencode/tool-output/*": "allow",
+          "C:/Users/kylecui/.local/share/opencode/tool-output/*": "allow"
+        }
+      }
+    },
+    "explore": {
+      "model": "harness/zhipu-glm-5.3-flash",
+      "permission": {
+        "external_directory": {
+          "D:/MyWorkSpaces/epistemic-harness/*": "allow",
+          "D:/MyWorkSpaces/epistemic-harness": "allow",
+          "C:/Users/崔崟/.config/opencode/*": "allow",
+          "C:/Users/kylecui/.config/opencode/*": "allow",
+          "C:/Users/崔崟/AppData/Local/Temp/opencode/*": "allow",
+          "C:/Users/kylecui/AppData/Local/Temp/opencode/*": "allow",
+          "C:/Users/崔崟/.local/share/opencode/tool-output/*": "allow",
+          "C:/Users/kylecui/.local/share/opencode/tool-output/*": "allow"
+        }
+      }
+    },
+    "librarian": {
+      "model": "harness/zhipu-glm-5.3-flash",
+      "permission": {
+        "external_directory": {
+          "D:/MyWorkSpaces/epistemic-harness/*": "allow",
+          "D:/MyWorkSpaces/epistemic-harness": "allow",
+          "C:/Users/崔崟/.config/opencode/*": "allow",
+          "C:/Users/kylecui/.config/opencode/*": "allow",
+          "C:/Users/崔崟/AppData/Local/Temp/opencode/*": "allow",
+          "C:/Users/kylecui/AppData/Local/Temp/opencode/*": "allow",
+          "C:/Users/崔崟/.local/share/opencode/tool-output/*": "allow",
+          "C:/Users/kylecui/.local/share/opencode/tool-output/*": "allow"
+        }
+      }
+    },
+    "multimodal-looker": {
+      "model": "zhipuai-coding-plan/glm-5.3-flash",
+      "permission": {
+        "external_directory": {
+          "D:/MyWorkSpaces/epistemic-harness/*": "allow",
+          "D:/MyWorkSpaces/epistemic-harness": "allow",
+          "C:/Users/崔崟/.config/opencode/*": "allow",
+          "C:/Users/kylecui/.config/opencode/*": "allow",
+          "C:/Users/崔崟/AppData/Local/Temp/opencode/*": "allow",
+          "C:/Users/kylecui/AppData/Local/Temp/opencode/*": "allow",
+          "C:/Users/崔崟/.local/share/opencode/tool-output/*": "allow",
+          "C:/Users/kylecui/.local/share/opencode/tool-output/*": "allow"
+        }
+      }
+    }
+  },
+  "provider": {
+    "harness": {
+      "npm": "@ai-sdk/openai-compatible",
+      "name": "Epistemic Harness Gateway",
+      "options": {
+        "baseURL": "http://127.0.0.1:8787/v1",
+        "apiKey": "local-harness-proxy"
+      },
+      "models": {
+        "zhipu-glm-5.4": {
+          "name": "Harness: zhipu-glm-5.4",
+          "limit": {"context": 128000, "output": 32000}
+        },
+        "zhipu-glm-5.3-flash": {
+          "name": "Harness: zhipu-glm-5.3-flash",
+          "limit": {"context": 128000, "output": 32000}
+        },
+        "kimi-k3.1-pro": {
+          "name": "Harness: kimi-k3.1-pro",
+          "limit": {"context": 128000, "output": 32000}
+        },
+        "kimi-for-coding": {
+          "name": "Harness: kimi-for-coding",
+          "limit": {"context": 128000, "output": 32000}
+        },
+        "opencode-deepseek-v4.1-flash": {
+          "name": "Harness: opencode-deepseek-v4.1-flash",
+          "limit": {"context": 128000, "output": 32000}
+        },
+        "workbuddy-hy4": {
+          "name": "Harness: workbuddy-hy4",
+          "limit": {"context": 128000, "output": 32000}
+        },
+        "workbuddy-glm-5.4": {
+          "name": "Harness: workbuddy-glm-5.4",
+          "limit": {"context": 128000, "output": 32000}
+        },
+        "copilot-claude-fable-5.2": {
+          "name": "Harness: copilot-claude-fable-5.2",
+          "limit": {"context": 128000, "output": 32000}
+        },
+        "copilot-claude-sonnet-5.5": {
+          "name": "Harness: copilot-claude-sonnet-5.5",
+          "limit": {"context": 128000, "output": 32000}
+        },
+        "google-ai-gemini-4-neon": {
+          "name": "Harness: google-ai-gemini-4-neon",
+          "limit": {"context": 128000, "output": 32000}
+        },
+        "google-ai-gemini-4-hydrogen": {
+          "name": "Harness: google-ai-gemini-4-hydrogen",
+          "limit": {"context": 128000, "output": 32000}
+        }
+      }
+    }
+  },
   "plugin": [
     [
       ".opencode/plugin/system-prompt-rules.ts",
@@ -47,6 +270,28 @@
       ".opencode/plugin/companion-gateway.ts",
       {
         "enabled": true
+      }
+    ],
+    [
+      ".opencode/plugin/governance.ts",
+      {
+        "enabled": true
+      }
+    ],
+    [
+      ".opencode/plugin/epistemic.ts",
+      {
+        "enabled": false,
+        "enforce": false
+      }
+    ],
+    [
+      ".opencode/plugin/model-router.ts",
+      {
+        "enabled": true,
+        "gatewayProviders": ["harness"],
+        "mediumFallback": "high",
+        "log": true
       }
     ]
   ],
@@ -78,5 +323,6 @@
         ".opencode/mcp/usage-cost/server.py"
       ]
     }
-  }
+  },
+  "default_agent": "sisyphus"
 }

@@ -11,7 +11,8 @@
 
 检查项（互相独立，单项失败不影响其余）:
     1. 插件文件        5个TS插件是否齐（含 companion-gateway.ts）
-    2. 插件注册        opencode.json 的 plugin 数组 ≥4
+    2. 插件注册        opencode.json 的 plugin 数组 ≥2（rules+gateway）
+    2b. 话题注入       （装了 context pack 才查）inject 实际关闭 → WARN+修复命令；汇总附 topic 插件状态表
     3. MCP 注册        skill-vault（v3.3.0+）等 MCP server 注册
     4. vault 自检      skill-vault server.py --selftest 子进程实测
     5. 网关版本        companion-gateway.ts 含 domains+Skill Vault（防陈旧副本）
@@ -29,6 +30,7 @@ import re
 import subprocess
 import sys
 import urllib.request
+from datetime import datetime
 from pathlib import Path
 
 ROOT = Path.cwd()
@@ -52,6 +54,63 @@ def read_json(path: Path):
 
 def head(msg: str) -> None:
     print(f"\n{msg}")
+
+
+UNKNOWN = "unknown"
+TOPIC_INJECT = "system-prompt-context-inject.ts"
+TOPIC_PACK_PLUGIN_DIR = Path("packs") / "core" / "fish-trail" / ".opencode" / "plugin"
+STATE_FILE = Path(".petfish") / "fish-trail" / "injected-block-state.json"
+STATE_TIME_KEYS = ("lastInjectedAt", "last_injected_at", "updatedAt", "updated_at", "injectedAt", "injected_at")
+
+
+def plugin_registration(config, name: str) -> "tuple[bool, bool | None]":
+    """opencode.json plugin 数组里 name 的 (是否注册, enabled)；enabled=None 即 tuple 无 enabled 键或纯字符串注册（legacy=ON）。"""
+    entries = config.get("plugin") if isinstance(config, dict) else None
+    for entry in entries if isinstance(entries, list) else []:
+        path, opts = entry, None
+        if isinstance(entry, list) and entry:
+            path = entry[0]
+            opts = entry[1] if len(entry) > 1 else None
+        if isinstance(path, str) and path.replace("\\", "/").rstrip("/").rsplit("/", 1)[-1] == name:
+            enabled = opts.get("enabled") if isinstance(opts, dict) else None
+            return True, None if enabled is None else bool(enabled)
+    return False, None
+
+
+def plugin_version(path: Path) -> str:
+    """PLUGIN_VERSION = "x.y.z" 常量；文件缺失或无常量 → unknown。"""
+    try:
+        found = re.search(r'PLUGIN_VERSION(?:\s*:\s*[\w.]+)?\s*=\s*["\']([^"\']+)["\']', path.read_text(encoding="utf-8", errors="replace"))
+    except OSError:
+        return UNKNOWN
+    return found.group(1) if found else UNKNOWN
+
+
+def format_ts(value) -> str:
+    if isinstance(value, bool):
+        return UNKNOWN
+    if isinstance(value, (int, float)):
+        value = value / 1000 if value > 1e11 else value
+        try:
+            return datetime.fromtimestamp(value).isoformat(timespec="seconds")
+        except (OSError, ValueError, OverflowError):
+            return UNKNOWN
+    return str(value) if value else UNKNOWN
+
+
+def last_injection(root: Path) -> str:
+    """最近注入时间：优先 injected-block-state.json 内的时间字段，否则取该文件 mtime；缺失/不可解析 → unknown。"""
+    state_file = root / STATE_FILE
+    state = read_json(state_file)
+    if not isinstance(state, dict):
+        return UNKNOWN
+    stamp = next((state[k] for k in STATE_TIME_KEYS if state.get(k) is not None), None)
+    if stamp is None:
+        try:
+            stamp = state_file.stat().st_mtime
+        except OSError:
+            return UNKNOWN
+    return format_ts(stamp)
 
 
 # ---------------------------------------------------------------- 1. 插件文件
@@ -99,6 +158,24 @@ elif cfg:
     record(FAIL, "插件注册", "opencode.json 无 plugin 数组")
 else:
     record(FAIL, "插件注册", "opencode.json 不存在或不可解析")
+
+# ---------------------------------------------------------------- 2b. 话题注入（装了 context pack 才查）
+topic_files = [p for p in OPTIONAL_TOPIC_PLUGINS if (plugin_dir / p).is_file()]
+registry = read_json(O / "installed-packs.json")
+ctx_installed = bool(topic_files) or (
+    isinstance(registry, dict) and isinstance(registry.get("packs"), dict) and bool(registry["packs"].get("fish-trail"))
+)
+inject_registered, inject_enabled = plugin_registration(cfg, TOPIC_INJECT)
+if not ctx_installed:
+    record(SKIP, "话题注入", "未装 context pack（fish-trail）")
+elif not (plugin_dir / TOPIC_INJECT).is_file():
+    record(WARN, "话题注入", f"context pack 已装但缺 {TOPIC_INJECT} — 重跑升级 --force 补齐插件文件")
+elif not inject_registered:
+    record(WARN, "话题注入", f"{TOPIC_INJECT} 未在 opencode.json 注册（注入关闭）— 在 \"plugin\" 数组加一行: [\".opencode/plugin/{TOPIC_INJECT}\", {{\"enabled\": true}}]")
+elif inject_enabled is False:
+    record(WARN, "话题注入", f"inject enabled:false（注入关闭）— 在 opencode.json 的 plugin tuple 里把 {TOPIC_INJECT} 的 \"enabled\" 设为 true")
+else:
+    record(PASS, "话题注入", "inject 开启（enabled=true）" if inject_enabled else "inject 开启（tuple 无 enabled 键=legacy 默认开）")
 
 # ---------------------------------------------------------------- 3. MCP 注册
 if cfg and isinstance(cfg.get("mcp"), dict):
@@ -252,6 +329,15 @@ n_warn = sum(1 for s, _, _ in results if s == WARN)
 n_skip = sum(1 for s, _, _ in results if s == SKIP)
 for status, name, detail in results:
     print(f"  [{ICONS[status]}{status:^4}] {name:<8} {detail}")
+if topic_files or ctx_installed:
+    print("  topic 插件状态:")
+    print(f"    {'plugin':<34}{'shipped':<10}{'installed':<11}{'enabled':<16}last-inject")
+    for name in OPTIONAL_TOPIC_PLUGINS:
+        registered, enabled = plugin_registration(cfg, name)
+        state = "unregistered" if not registered else "absent(=ON)" if enabled is None else "true" if enabled else "false"
+        last = last_injection(ROOT) if name == TOPIC_INJECT else "-"
+        print(f"    {name:<34}{plugin_version(ROOT / TOPIC_PACK_PLUGIN_DIR / name):<10}"
+              f"{plugin_version(plugin_dir / name):<11}{state:<16}{last}")
 print("─" * 62)
 verdict = "安装健康 — 全部新能力就位" if n_fail == 0 else f"{n_fail} 项失败 — 重跑升级: uv run https://raw.githubusercontent.com/kylecui/petfish.ai/master/install.py --pack all --force --platform <平台>"
 print(f"结果: {n_pass} PASS / {n_warn} WARN / {n_fail} FAIL / {n_skip} SKIP — {verdict}")

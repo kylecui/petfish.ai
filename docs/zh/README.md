@@ -22,7 +22,7 @@
 
 ```
 ┌─────────────────────────────────────────────────────┐
-│  ><(((^>  胖鱼 PEtFiSh v3.2                       │
+│  ><(((^>  胖鱼 PEtFiSh v3.9.0                     │
 │                                                     │
 │  常伴  每一轮交互都在                                │
 │  守护  感知缺口、守护上下文、阻断污染                │
@@ -39,13 +39,41 @@
 
 ## 快速开始
 
-```bash
-uv run https://raw.githubusercontent.com/kylecui/petfish.ai/master/install.py --pack init,companion --detect
+一条命令安装或升级用户级运行时（skill、agent、plugin、MCP server），并自动写入 OpenCode 配置，装完重启 OpenCode 即可。安装后首次启动 OpenCode 需要下载插件 SDK，可能要等一两分钟。
+
+**Windows PowerShell 5.1 或 PowerShell 7：**
+```powershell
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/kylecui/petfish.ai/master/bootstrap.ps1))) --pack init,companion
 ```
 
-装完输入 `/initproject`——胖鱼问你项目类型，自动装上匹配的能力包。
+**Linux、WSL、macOS：**
+```bash
+curl -fsSL https://raw.githubusercontent.com/kylecui/petfish.ai/master/bootstrap.sh | sh -s -- --pack init,companion
+```
 
-> 安装脚本自动获取最新稳定release，不用指定版本号。
+如果 macOS 或 Linux 上访问 GitHub 困难，在原始 URL 前加上镜像前缀：
+
+```bash
+curl -fsSL https://ghfast.top/https://raw.githubusercontent.com/kylecui/petfish.ai/master/bootstrap.sh | sh -s -- --pack init,companion
+```
+
+发布前测试某个分支：把 URL 中的 `master` 换成分支名，并加上 `--branch <branch>`：
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/kylecui/petfish.ai/<branch>/bootstrap.sh | sh -s -- --branch <branch> --pack init,companion
+```
+
+```powershell
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/kylecui/petfish.ai/<branch>/bootstrap.ps1))) --branch <branch> --pack init,companion
+```
+
+`bootstrap.ps1` / `bootstrap.sh` 只是薄包装——确保 `uv` 用户级可用（`~/.local/bin`，无需 sudo，不修改 profile），获取 `install.py`（优先 GitHub，镜像仅作回退并给出可见告警），再委托 `uv run install.py --global`；加 `--default-agent sisyphus` 可让每次会话默认使用编排者人设，随后在项目里输入 `/initproject`，胖鱼会按所选 profile 自动装上匹配的能力包；可用 `-InstallScript` / `--install-script` 或 `PETFiSH_INSTALL_PY` 指向本地 `install.py`。远程一行命令从 `master` 分支获取安装脚本，pack 内容来自最新 GitHub release，取不到时回退到 `master`；POSIX 脚本已在 Linux 验证，尚未在 macOS 上执行。
+
+**告诉你的 AI Agent：**
+
+```text
+Install PEtFiSh by following: https://raw.githubusercontent.com/kylecui/petfish.ai/master/docs/agent-install.md
+```
 
 ---
 
@@ -96,10 +124,12 @@ Companion Gateway在每条消息前**程序化执行**（v3.0+ 通过 companion-
 
 | 别名 | 定位 | 规模 |
 |------|------|------|
-| `companion` | 胖鱼本体——常伴核心，2个核心skill（fish-brain 鱼伴、fish-market 鱼市） | 2 skills, 1 cmd |
+| `companion` | 胖鱼本体——常伴核心，2个核心skill（fish-brain 鱼伴、fish-market 鱼市），11个原生agent + governance/epistemic插件 | 2 skills, 1 cmd |
 | `init` | 项目初始化向导 | 1 skill, 1 cmd |
 | `petfish` | 工程写作风格套件 — 3 skills: `petfish-style-rewriter`、`de-ai-detector`、`style-extractor` | 3 skills |
 | `toolchain` | Skill生命周期工具链——9个skill，从创作到上架 | 9 skills |
+
+> `companion` pack（1.13.0）另随包分发11个原生OpenCode agent（扁平`.md`文件，安装到`.opencode/agents/`下），并注册3个插件入口：`companion-gateway.ts`（Gateway）、`governance.ts`（编排守卫，默认启用）、`epistemic.ts`（可选，默认关闭）。详见[Companion Gateway技术文档](companion-gateway.md)。
 
 ## 15个可选包（通过 petfish-market 获取）
 > 可选包通过 [petfish-market](https://github.com/kylecui/petfish-market) 分发。安装命令自动解析，用户无感知。
@@ -185,11 +215,18 @@ PEtFiSh 现在有 ChatGPT GPT 版本 —— 不需要本地安装，不依赖 Op
 
 ## 升级
 
-运行 `/petfish upgrade` 查看适合当前OS的升级命令，或直接重跑安装命令加 `--force`：
+运行 `/petfish upgrade`，或用同一条命令加 `--upgrade`：
 
-```bash
-uv run https://raw.githubusercontent.com/kylecui/petfish.ai/master/install.py --pack all --force
+```powershell
+# Windows PowerShell 5.1 或 PowerShell 7
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/kylecui/petfish.ai/master/bootstrap.ps1))) --upgrade
 ```
+```bash
+# Linux、WSL、macOS
+curl -fsSL https://raw.githubusercontent.com/kylecui/petfish.ai/master/bootstrap.sh | sh -s -- --upgrade
+```
+
+`--upgrade` 只刷新安装器拥有的文件，绝不覆盖非自有文件（需要覆盖时用 `--force`）；不带 `--pack` 时升级当前作用域内全部已装 pack，带 `--pack <alias>` 时只升级指定 pack。有 pack 无法处理时以非零码退出。
 
 或者让AI帮你：
 
@@ -215,6 +252,12 @@ Upgrade PEtFiSh by following: https://raw.githubusercontent.com/kylecui/petfish.
 ---
 
 ## 版本历史
+
+### v3.9 — 一条命令安装、治理伴随包、模型路由
+
+- **Companion 1.13.0**：`companion` pack新增治理插件（默认启用）、认知插件（epistemic，默认关闭）与11个原生OpenCode agent，以扁平`.md`文件安装到`.opencode/agents/`下——`sisyphus`与`atlas`可作主Agent；`oracle`、`metis`、`momus`、`prometheus`、`explore`、`librarian`、`sisyphus-junior`、`multimodal-looker`、`hephaestus`为子Agent。agent文件可移植（不锁定模型、无机器特定路径）；在项目`opencode.json`的`agent.<id>.model`下按agent绑定模型；传 `--default-agent sisyphus` 可让安装器写入 `default_agent`，否则需自行设置。新增编排守卫（对`sisyphus`/`atlas`阻断`.sisyphus/`/`.petfish/`/`.opencode/`之外的直接写入、4次读取预算、可变shell阻断）、可选认知回路、OpenCode 1.18.x权限模型说明（复数`permissions:`键无效），以及PEtFiSh开发仓库的工具（不随任何pack安装）：`env_switch.py`/`verify_container.py`/`prompt_evolution.py`脚本。详见[Companion Gateway技术文档](companion-gateway.md)。
+
+- **v3.9.0**：一条命令安装（macOS、Linux、Windows）——`curl -fsSL https://raw.githubusercontent.com/kylecui/petfish.ai/master/bootstrap.sh | sh -s -- --pack init,companion` 与 `& ([scriptblock]::Create((irm https://raw.githubusercontent.com/kylecui/petfish.ai/master/bootstrap.ps1))) --pack init,companion`，同两条命令加 `--upgrade`，`--branch <ref>` 用于发布前测试分支，GitHub 访问困难时用 `https://ghfast.top/` 镜像；macOS 未执行。`bootstrap.sh`/`bootstrap.ps1` 在用户级确保 `uv`，获取 `install.py` 并以 `--global` 运行；默认 pack 只在普通安装时加入，使 `--upgrade` 与 `--uninstall` 覆盖作用域内全部 pack；Windows 包装脚本从 `$args` 读取参数、重新拼接被 PowerShell 拆开的逗号分隔值，并在每次退出时清理临时文件。`install.py` 新增 `--global`、`--upgrade`、`--default-agent`、以最新 release 为远程源、每次操作单一计划、registry 中的文件归属、带日志的原子配置写入，且工作区不再收到开发产物。Companion 1.13.0 新增 `model-router` 插件（按 provider 家族设置有效的 reasoning effort；从不更改模型、provider 或 temperature；失败时放行）与幂等的系统提示注入。context pack 新增三态启用门（缺少 `enabled` 键即为开）、`topic-context-filter` shadow 模式、在 `injected-block-state.json` 中记录插件版本与轮次，以及 `/petfish` verify 对静默关闭注入的告警。`scripts/pre_release_check.py` 以严格版本递增校验 installed-payload、companion parity、topic 插件 parity 与 manifest 通道。
 
 ### v3.7 — 代码审查注释
 

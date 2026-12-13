@@ -1,0 +1,22 @@
+# Verification sandbox for the petfish.ai Linux proof. Invoked by
+# scripts/verify_container.py (and usable by hand):
+#
+#   docker compose -f docker/verify/docker-compose.yml --profile verify build verify
+#   docker compose -f docker/verify/docker-compose.yml --profile verify run --rm -T verify
+#
+# The service sits behind the "verify" profile so a bare `docker compose up` starts
+# nothing, and there is deliberately NO root-level compose file for hosting/CI tooling to
+# pick up. The build context is this directory only (context: .) - the repo, with its
+# Windows .venv, is bind-mounted at runtime (../.. -> /work) and never baked into the
+# image.
+services:
+  verify:
+    profiles: ["verify"]
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: petfish-verify:local
+    working_dir: /work
+    volumes:
+      - ../..:/work
+    network_mode: "none"
