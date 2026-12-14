@@ -5,7 +5,7 @@
 #   1. Ensure `uv` is available (user-level; no privilege escalation, never edits a profile).
 #   2. Obtain `install.py` (local file when given, else downloaded with the
 #      same ghfast.top / ghproxy.com mirror fallback the installer uses).
-#   3. Delegate to `uv run <install.py> --global <args...>` and exit with the
+#   3. Delegate to `uv run --script <install.py> --global <args...>` and exit with the
 #      installer's exit code.
 #
 # Usage:
@@ -48,6 +48,16 @@ make_tmp_file() {
   mktemp "$_base/petfish-$_prefix.XXXXXX"
 }
 
+# Create a unique temp DIRECTORY underneath the session temp dir ($TMPDIR or /tmp).
+# Uses the same trailing-"/" stripping as make_tmp_file() and the portable
+# `mktemp -d <template>` form accepted by both macOS BSD mktemp and GNU mktemp.
+make_tmp_dir() {
+  _prefix=$1
+  _base=${TMPDIR:-/tmp}
+  _base=${_base%/}
+  mktemp -d "$_base/petfish-$_prefix.XXXXXX"
+}
+
 # Download URL -> DEST using curl (preferred) or wget. Non-zero on failure.
 fetch_url() {
   _url=$1
@@ -87,10 +97,34 @@ branch_ref=""
 _pending_branch=0
 install_script_arg="${PETFiSH_INSTALL_PY:-}"
 _inline_install_seen=0
+# Installer temp state, initialized before the exit trap so cleanup() is safe
+# under `set -u` on every exit path (arg errors, download/validation failures,
+# signal-driven exits) even before the real temp files exist.
+passthrough_file=""
+install_py_path=""
+install_py_dir=""
+install_py_is_temp=0
+
 passthrough_file=$(make_tmp_file args) || { echo "ERROR: cannot create temp file" >&2; exit 1; }
 : > "$passthrough_file"
-# Remove the passthrough file on every exit path, including the exit-2 arg errors.
-trap 'rm -f "$passthrough_file"' 0
+# Idempotent cleanup of every temp artifact on ANY exit (normal, error, signal).
+# rm -f unlinks files; rmdir removes the installer's 0700 dir only when empty.
+# NEVER remove the directory recursively.
+cleanup() {
+  if [ -n "${passthrough_file:-}" ]; then
+    rm -f "${passthrough_file:-}"
+  fi
+  if [ -n "${uv_installer_file:-}" ]; then
+    rm -f "${uv_installer_file:-}"
+  fi
+  if [ "${install_py_is_temp:-0}" -eq 1 ] && [ -n "${install_py_path:-}" ]; then
+    rm -f "${install_py_path:-}"
+  fi
+  if [ -n "${install_py_dir:-}" ]; then
+    rmdir "${install_py_dir:-}" 2>/dev/null || true
+  fi
+}
+trap cleanup 0
 _pending_install=0
 for _a in "$@"; do
   if [ "$_pending_install" = 1 ]; then
@@ -215,6 +249,8 @@ fi
 # ---------------------------------------------------------------------------
 # 2. Obtain install.py (local, else canonical URL + mirrors; then validate).
 # ---------------------------------------------------------------------------
+install_py_path=""
+install_py_dir=""
 install_py_is_temp=0
 install_py_source=""
 install_py_mirror_host=""
@@ -222,7 +258,8 @@ if [ -n "$install_script_arg" ]; then
   install_py_path="$install_script_arg"
   install_py_source="local:$install_py_path"
 else
-  install_py_path=$(make_tmp_file install) || { echo "ERROR: cannot create temp file" >&2; exit 1; }
+  install_py_dir=$(make_tmp_dir install) || { echo "ERROR: cannot create temp dir" >&2; exit 1; }
+  install_py_path="$install_py_dir/install.py"
   install_py_is_temp=1
   _got=0
   for _u in "$install_py_url" \
@@ -240,16 +277,14 @@ else
   done
   if [ "$_got" -ne 1 ]; then
     echo "ERROR: failed to download install.py from the canonical URL and mirrors" >&2
-    rm -f "$install_py_path"
+    cleanup
     exit 1
   fi
 fi
 
 if ! validate_install_py "$install_py_path"; then
   echo "ERROR: install.py validation failed (empty, or missing '# /// script' / 'def main(')" >&2
-  if [ "$install_py_is_temp" = 1 ]; then
-    rm -f "$install_py_path"
-  fi
+  cleanup
   exit 1
 fi
 
@@ -266,16 +301,13 @@ if [ "$saw_pack" = 0 ] && [ "$saw_help" = 0 ] \
   set -- "$@" --pack companion
 fi
 
-"$uv_path" run "$install_py_path" "$@"
+"$uv_path" run --script "$install_py_path" "$@"
 _rc=$?
 
 echo "uv: $uv_origin"
 echo "install.py: $install_py_source"
 echo "exit code: $_rc"
 
-rm -f "$passthrough_file"
-if [ "$install_py_is_temp" = 1 ]; then
-  rm -f "$install_py_path"
-fi
+cleanup
 
 exit "$_rc"
