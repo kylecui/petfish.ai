@@ -479,7 +479,7 @@ def test_sh_uv_on_path_is_used(tmp_path):
     assert r.returncode == 0, (r.stdout, r.stderr)
     assert _read_lines(box["curl_log"]) == [], "no download should happen when uv + script are local"
     args = _read_lines(box["uv_log"])
-    assert args[:3] == ["run", str(install_py), "--global"]
+    assert args[:4] == ["run", "--script", str(install_py), "--global"]
     assert args[-2:] == ["--pack", "companion"], "default --pack companion must be appended"
 
 
@@ -508,7 +508,7 @@ def test_sh_uv_missing_downloads_validates_and_sets_no_modify_path(tmp_path):
     assert bashrc.read_bytes() == b"SENTINEL-BASHRC\n"
     assert profile.read_bytes() == b"SENTINEL-PROFILE\n"
     args = _read_lines(box["uv_log"])
-    assert args[:3] == ["run", str(install_py), "--global"]
+    assert args[:4] == ["run", "--script", str(install_py), "--global"]
 
 
 @requires_sh
@@ -527,8 +527,8 @@ def test_sh_primary_fail_falls_back_to_mirror(tmp_path):
     assert "ghfast.top" in r.stdout.lower()
     args = _read_lines(box["uv_log"])
     assert args[0] == "run"
-    assert args[1] not in ("", None)
-    assert "http" not in args[1], "uv must run the saved temp file, not a URL"
+    assert args[2] not in ("", None)
+    assert "http" not in args[2], "uv must run the saved temp file, not a URL"
 
 
 @requires_sh
@@ -569,7 +569,7 @@ def test_sh_arguments_passed_through_in_order_and_default_pack(tmp_path):
     assert r.returncode == 0, (r.stdout, r.stderr)
     args = _read_lines(box["uv_log"])
     expected = [
-        "run", str(install_py), "--global",
+        "run", "--script", str(install_py), "--global",
         "--pack", "init,companion",
         "--platform", "opencode",
         "--force",
@@ -586,7 +586,7 @@ def test_sh_arguments_passed_through_in_order_and_default_pack(tmp_path):
     assert r.returncode == 0, (r.stdout, r.stderr)
     args = _read_lines(box["uv_log"])
     assert args == [
-        "run", str(install_py), "--global",
+        "run", "--script", str(install_py), "--global",
         "--platform", "opencode",
         "--pack", "companion",
     ], args
@@ -618,7 +618,51 @@ def test_sh_install_script_skips_downloads(tmp_path):
     assert r.returncode == 0, (r.stdout, r.stderr)
     assert _read_lines(box["curl_log"]) == []
     args = _read_lines(box["uv_log"])
-    assert args[1] == str(install_py)
+    assert args[2] == str(install_py)
+
+
+@requires_sh
+@pytest.mark.parametrize("uv_exit", ["0", "5"])
+def test_sh_download_uses_temp_dir_and_cleans_up(tmp_path, uv_exit):
+    """A downloaded install.py lives in a mktemp -d directory invoked via
+    ``uv run --script``; both the file and its petfish-install.* directory are
+    removed after exit, for a zero and a non-zero uv exit code."""
+    box = _make_sh_sandbox(tmp_path)
+    _add_uv_to_path(box)
+    env = _sh_env(box, FAKE_PRIMARY_OK="1", FAKE_UV_EXIT=uv_exit)
+
+    r = _run_sh([], env)  # no --install-script: the download branch runs
+
+    assert r.returncode == int(uv_exit), (r.stdout, r.stderr)
+    args = _read_lines(box["uv_log"])
+    assert args[:2] == ["run", "--script"], args
+    script_path = args[2]
+    assert args[3] == "--global", args
+    assert script_path.endswith("/install.py"), script_path
+    assert script_path.startswith(str(box["tmp"])), (script_path, str(box["tmp"]))
+    parent = Path(script_path).parent
+    assert parent.name.startswith("petfish-install."), parent.name
+    # Both the file and its temp directory must be gone after the process exits.
+    assert not Path(script_path).exists(), script_path
+    assert not parent.exists(), parent
+    assert list(box["tmp"].glob("petfish-install.*")) == []
+
+
+@requires_sh
+def test_sh_install_script_extensionless_uses_run_script(tmp_path):
+    """An extensionless --install-script path still gets ``uv run --script <path>``."""
+    box = _make_sh_sandbox(tmp_path)
+    _add_uv_to_path(box)
+    install_py = tmp_path / "install-script-noext"
+    install_py.write_text(VALID_INSTALL_STUB, encoding="utf-8")
+    env = _sh_env(box)
+
+    r = _run_sh(["--install-script", str(install_py), "--pack", "companion"], env)
+
+    assert r.returncode == 0, (r.stdout, r.stderr)
+    assert _read_lines(box["curl_log"]) == [], "a local installer must not download"
+    args = _read_lines(box["uv_log"])
+    assert args[:4] == ["run", "--script", str(install_py), "--global"], args
 
 
 @requires_sh
@@ -675,7 +719,7 @@ def test_ps_uv_on_path_delegates_and_keeps_profiles(tmp_path):
     assert r.returncode == 0, (r.stdout, r.stderr)
     args = _read_lines(box["uv_log"])
     assert args == [
-        "run", str(install_py), "--global",
+        "run", "--script", str(install_py), "--global",
         "--pack", "companion", "--platform", "opencode",
     ], args
     assert bashrc.read_bytes() == b"SENTINEL-BASHRC\n"
@@ -693,7 +737,7 @@ def test_ps_default_pack_only_when_missing(tmp_path):
     assert r.returncode == 0, (r.stdout, r.stderr)
     args = _read_lines(box["uv_log"])
     assert args == [
-        "run", str(install_py), "--global",
+        "run", "--script", str(install_py), "--global",
         "--platform", "opencode",
         "--pack", "companion",
     ], args
@@ -719,7 +763,7 @@ def test_ps_install_script_uses_local_file(tmp_path):
 
     r = _run_ps(PWSH, ["-InstallScript", str(install_py), "--pack", "companion"], env)
     assert r.returncode == 0, (r.stdout, r.stderr)
-    assert _read_lines(box["uv_log"])[1] == str(install_py)
+    assert _read_lines(box["uv_log"])[2] == str(install_py)
 
 
 @requires_pwsh
@@ -755,7 +799,7 @@ def test_ps1_powershell51_smoke(tmp_path):
     )
     assert r.returncode == 0, (r.stdout, r.stderr)
     args = _read_lines(box["uv_log"])
-    assert args[:3] == ["run", str(install_py), "--global"]
+    assert args[:4] == ["run", "--script", str(install_py), "--global"]
     assert "--help" in args
 
 
@@ -775,8 +819,8 @@ def test_sh_branch_selects_install_py_url(tmp_path):
     assert r.returncode == 0, (r.stdout, r.stderr)
     assert _read_lines(box["curl_log"]) == [BRANCH_INSTALL_PY_URL]
     args = _read_lines(box["uv_log"])
-    assert args[:3] == ["run", args[1], "--global"]
-    assert args[3:5] == ["--branch", BRANCH_REF]
+    assert args[:4] == ["run", "--script", args[2], "--global"]
+    assert args[4:6] == ["--branch", BRANCH_REF]
     assert args[-2:] == ["--pack", "companion"]
 
 
@@ -790,7 +834,7 @@ def test_sh_branch_equals_form_selects_install_py_url(tmp_path):
 
     assert r.returncode == 0, (r.stdout, r.stderr)
     assert _read_lines(box["curl_log"]) == [BRANCH_INSTALL_PY_URL]
-    assert _read_lines(box["uv_log"])[3] == f"--branch={BRANCH_REF}"
+    assert _read_lines(box["uv_log"])[4] == f"--branch={BRANCH_REF}"
 
 
 @requires_sh
@@ -806,7 +850,7 @@ def test_sh_branch_passthrough_with_install_script(tmp_path):
     assert r.returncode == 0, (r.stdout, r.stderr)
     assert _read_lines(box["curl_log"]) == [], "a local installer must not download"
     assert _read_lines(box["uv_log"]) == [
-        "run", str(install_py), "--global",
+        "run", "--script", str(install_py), "--global",
         "--branch", BRANCH_REF,
         "--pack", "companion",
     ]
@@ -889,8 +933,8 @@ def test_ps_branch_selects_install_py_url(tmp_path):
     assert r.returncode == 0, (r.stdout, r.stderr)
     assert _read_lines(box["curl_log"]) == [BRANCH_INSTALL_PY_URL]
     args = _read_lines(box["uv_log"])
-    assert args[:3] == ["run", args[1], "--global"]
-    assert args[3:5] == ["--branch", BRANCH_REF]
+    assert args[:4] == ["run", "--script", args[2], "--global"]
+    assert args[4:6] == ["--branch", BRANCH_REF]
     assert args[-2:] == ["--pack", "companion"]
 
 
@@ -903,7 +947,7 @@ def test_ps_branch_equals_form_selects_install_py_url(tmp_path):
 
     assert r.returncode == 0, (r.stdout, r.stderr)
     assert _read_lines(box["curl_log"]) == [BRANCH_INSTALL_PY_URL]
-    assert _read_lines(box["uv_log"])[3] == f"--branch={BRANCH_REF}"
+    assert _read_lines(box["uv_log"])[4] == f"--branch={BRANCH_REF}"
 
 
 @requires_pwsh
@@ -918,7 +962,7 @@ def test_ps_branch_passthrough_with_install_script(tmp_path):
     assert r.returncode == 0, (r.stdout, r.stderr)
     assert _read_lines(box["curl_log"]) == [], "a local installer must not download"
     assert _read_lines(box["uv_log"]) == [
-        "run", str(install_py), "--global",
+        "run", "--script", str(install_py), "--global",
         "--branch", BRANCH_REF,
         "--pack", "companion",
     ]
@@ -1021,9 +1065,9 @@ def test_ps_documented_scriptblock_pack_comma(tmp_path, ps_exe):
     assert r.returncode == 0, (ps_exe, r.stdout, r.stderr)
     args = _read_lines(box["uv_log"])
     assert args[0] == "run"
-    assert "http" not in args[1]
-    assert args[2] == "--global"
-    assert args[3:] == ["--pack", "init,companion"], args
+    assert "http" not in args[2]
+    assert args[3] == "--global"
+    assert args[4:] == ["--pack", "init,companion"], args
 
 
 @requires_ps_hosts
@@ -1037,8 +1081,8 @@ def test_ps_documented_scriptblock_upgrade(tmp_path, ps_exe):
     assert r.returncode == 0, (ps_exe, r.stdout, r.stderr)
     args = _read_lines(box["uv_log"])
     assert args[0] == "run"
-    assert args[2] == "--global"
-    assert args[3:] == ["--upgrade"], args
+    assert args[3] == "--global"
+    assert args[4:] == ["--upgrade"], args
     assert "--pack" not in args
 
 
@@ -1058,7 +1102,7 @@ def test_ps_documented_scriptblock_branch_and_pack(tmp_path, ps_exe):
     calls = _read_lines(box["curl_log"])
     assert any("/feat/demo/install.py" in u for u in calls), calls
     args = _read_lines(box["uv_log"])
-    assert args[3:] == ["--branch", "feat/demo", "--pack", "init,companion"], args
+    assert args[4:] == ["--branch", "feat/demo", "--pack", "init,companion"], args
 
 
 @requires_ps_hosts
@@ -1071,7 +1115,7 @@ def test_ps_documented_direct_pack_comma(tmp_path, ps_exe):
 
     assert r.returncode == 0, (ps_exe, r.stdout, r.stderr)
     args = _read_lines(box["uv_log"])
-    assert args[3:] == ["--pack", "init,companion"], args
+    assert args[4:] == ["--pack", "init,companion"], args
 
 
 @requires_ps_hosts
@@ -1091,7 +1135,7 @@ def test_ps_documented_named_install_script(tmp_path, ps_exe):
     assert r.returncode == 0, (ps_exe, r.stdout, r.stderr)
     assert _read_lines(box["curl_log"]) == []
     args = _read_lines(box["uv_log"])
-    assert args == ["run", str(install_py), "--global", "--pack", "init,companion"], args
+    assert args == ["run", "--script", str(install_py), "--global", "--pack", "init,companion"], args
 
 
 @requires_ps_hosts
@@ -1111,7 +1155,7 @@ def test_ps_documented_install_script_space_form(tmp_path, ps_exe):
     assert r.returncode == 0, (ps_exe, r.stdout, r.stderr)
     assert _read_lines(box["curl_log"]) == []
     args = _read_lines(box["uv_log"])
-    assert args == ["run", str(install_py), "--global", "--pack", "init,companion"], args
+    assert args == ["run", "--script", str(install_py), "--global", "--pack", "init,companion"], args
 
 
 @requires_ps_hosts
@@ -1131,7 +1175,7 @@ def test_ps_documented_install_script_equals_form(tmp_path, ps_exe):
     assert r.returncode == 0, (ps_exe, r.stdout, r.stderr)
     assert _read_lines(box["curl_log"]) == []
     args = _read_lines(box["uv_log"])
-    assert args == ["run", str(install_py), "--global", "--pack", "init,companion"], args
+    assert args == ["run", "--script", str(install_py), "--global", "--pack", "init,companion"], args
 
 
 # ===========================================================================
@@ -1195,7 +1239,7 @@ def test_sh_mirror_prints_warning(tmp_path):
     assert MIRROR_WARNING.format(host="ghfast.top") in r.stdout, r.stdout
     args = _read_lines(box["uv_log"])
     assert args[0] == "run"
-    assert "http" not in args[1]
+    assert "http" not in args[2]
 
 
 @requires_sh
@@ -1222,7 +1266,7 @@ def test_ps_mirror_prints_warning(tmp_path):
     assert MIRROR_WARNING.format(host="ghfast.top") in r.stdout, r.stdout
     args = _read_lines(box["uv_log"])
     assert args[0] == "run"
-    assert "http" not in args[1]
+    assert "http" not in args[2]
 
 
 @requires_pwsh
@@ -1267,7 +1311,7 @@ def test_sh_argument_matrix(tmp_path, extra, expected):
     r = _run_sh(["--install-script", str(install_py), *extra], env)
 
     assert r.returncode == 0, (r.stdout, r.stderr)
-    assert _read_lines(box["uv_log"]) == ["run", str(install_py), "--global", *expected]
+    assert _read_lines(box["uv_log"]) == ["run", "--script", str(install_py), "--global", *expected]
 
 
 @requires_pwsh
@@ -1303,7 +1347,7 @@ def _assert_ps_argument_matrix(exe: str, tmp_path: Path) -> None:
         r = _run_ps(exe, ["-InstallScript", str(install_py), *extra], env)
         assert r.returncode == 0, (idx, extra, r.stdout, r.stderr)
         args = _read_lines(box["uv_log"])
-        assert args == ["run", str(install_py), "--global", *expected], (idx, extra, args)
+        assert args == ["run", "--script", str(install_py), "--global", *expected], (idx, extra, args)
 
 
 @requires_pwsh
@@ -1339,7 +1383,7 @@ def test_ps_scriptblock_one_liner_binds_args(tmp_path):
 
     assert r.returncode == 0, (r.stdout, r.stderr)
     args = _read_lines(box["uv_log"])
-    assert args == ["run", str(install_py), "--global", "--pack", "companion", "--upgrade"], args
+    assert args == ["run", "--script", str(install_py), "--global", "--pack", "companion", "--upgrade"], args
 
 
 def test_ps1_documents_recommended_one_liner():

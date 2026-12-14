@@ -4,7 +4,7 @@
 #   1. Ensure `uv` is available (user-level; no privilege escalation, never edits a profile).
 #   2. Obtain `install.py` (local file when given, else downloaded with the
 #      same ghfast.top / ghproxy.com mirror fallback the installer uses).
-#   3. Delegate to `uv run <install.py> --global <args...>` and exit with the
+#   3. Delegate to `uv run --script <install.py> --global <args...>` and exit with the
 #      installer's exit code.
 #
 # Usage:
@@ -317,7 +317,7 @@ foreach ($arg in $pfPassthrough) {
     }
 }
 
-$delegated = @('run', $installPyPath, '--global') + $pfPassthrough
+$delegated = @('run', '--script', $installPyPath, '--global') + $pfPassthrough
 if (-not $hasPack -and -not $hasHelp -and -not $hasUpgrade -and -not $hasUninstall -and -not $hasList) {
     $delegated += @('--pack', 'companion')
 }
