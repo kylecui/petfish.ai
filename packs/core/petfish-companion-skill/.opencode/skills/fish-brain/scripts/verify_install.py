@@ -63,8 +63,43 @@ STATE_FILE = Path(".petfish") / "fish-trail" / "injected-block-state.json"
 STATE_TIME_KEYS = ("lastInjectedAt", "last_injected_at", "updatedAt", "updated_at", "injectedAt", "injected_at")
 
 
-def plugin_registration(config, name: str) -> "tuple[bool, bool | None]":
-    """opencode.json plugin 数组里 name 的 (是否注册, enabled)；enabled=None 即 tuple 无 enabled 键或纯字符串注册（legacy=ON）。"""
+def _plugin_basename(name: str) -> str:
+    return name[:-3] if name.endswith(".ts") else name
+
+
+def plugin_file_path(plugin_dir: Path, name: str, runtime: str = "v1") -> Path:
+    if runtime == "v2":
+        return plugin_dir / _plugin_basename(name) / "index.ts"
+    return plugin_dir / name
+
+
+def plugin_present(plugin_dir: Path, name: str, runtime: str = "v1") -> bool:
+    return plugin_file_path(plugin_dir, name, runtime).is_file()
+
+
+def plugin_registration(config, name: str, runtime: str = "v1") -> "tuple[bool, bool | None]":
+    """opencode.json 里 name 的 (是否注册, enabled)。
+
+    v1: 查 ``plugin`` 数组（string 或 ``[path, options]`` tuple）。
+    v2: 查 ``plugins`` 数组（``{"package", "options"}`` dict）。
+    enabled=None 即无 enabled 键或纯字符串注册（legacy=ON）。
+    """
+    if runtime == "v2":
+        entries = config.get("plugins") if isinstance(config, dict) else None
+        target = _plugin_basename(name)
+        for entry in entries if isinstance(entries, list) else []:
+            if not isinstance(entry, dict):
+                continue
+            package = entry.get("package")
+            if not isinstance(package, str):
+                continue
+            tail = package.replace("\\", "/").rstrip("/").rsplit("/", 1)[-1]
+            if tail != target:
+                continue
+            opts = entry.get("options")
+            enabled = opts.get("enabled") if isinstance(opts, dict) else None
+            return True, None if enabled is None else bool(enabled)
+        return False, None
     entries = config.get("plugin") if isinstance(config, dict) else None
     for entry in entries if isinstance(entries, list) else []:
         path, opts = entry, None
@@ -116,6 +151,9 @@ def last_injection(root: Path) -> str:
 # ---------------------------------------------------------------- 1. 插件文件
 head("🐟 PEtFiSh 安装体检 (verify_install)")
 print("─" * 62)
+# 运行时由 registry 记录决定：缺省/v1 → .opencode/plugin；v2 → .opencode/petfish-plugins/v2
+registry = read_json(O / "installed-packs.json")
+RUNTIME = "v2" if isinstance(registry, dict) and registry.get("opencode_runtime") == "v2" else "v1"
 # 必需插件：任何安装都应存在（v3.1 起的基线）
 REQUIRED_PLUGINS = [
     "companion-gateway.ts",
@@ -127,12 +165,16 @@ OPTIONAL_TOPIC_PLUGINS = [
     "system-prompt-context-inject.ts",
     "topic-context-filter.ts",
 ]
-plugin_dir = O / "plugin"
+plugin_dir = (O / "petfish-plugins" / "v2") if RUNTIME == "v2" else (O / "plugin")
 if plugin_dir.is_dir():
-    present = [p for p in REQUIRED_PLUGINS if (plugin_dir / p).is_file()]
-    topic_present = [p for p in OPTIONAL_TOPIC_PLUGINS if (plugin_dir / p).is_file()]
+    present = [p for p in REQUIRED_PLUGINS if plugin_present(plugin_dir, p, RUNTIME)]
+    topic_present = [p for p in OPTIONAL_TOPIC_PLUGINS if plugin_present(plugin_dir, p, RUNTIME)]
     known = set(REQUIRED_PLUGINS) | set(OPTIONAL_TOPIC_PLUGINS)
-    extra = [p.name for p in plugin_dir.glob("*.ts") if p.name not in known]
+    if RUNTIME == "v2":
+        known_bases = {_plugin_basename(p) for p in known}
+        extra = [p.name for p in plugin_dir.iterdir() if p.is_dir() and p.name not in known_bases]
+    else:
+        extra = [p.name for p in plugin_dir.glob("*.ts") if p.name not in known]
     if len(present) == len(REQUIRED_PLUGINS):
         detail = f"{len(present)}/{len(REQUIRED_PLUGINS)} 必需齐"
         if topic_present:
@@ -146,12 +188,21 @@ if plugin_dir.is_dir():
         missing = [p for p in REQUIRED_PLUGINS if p not in present]
         record(FAIL, "插件文件", f"缺 {', '.join(missing)} — 重跑升级 --force")
 else:
-    record(FAIL, "插件文件", ".opencode/plugin/ 目录不存在")
+    missing_dir = ".opencode/petfish-plugins/v2/ 目录不存在" if RUNTIME == "v2" else ".opencode/plugin/ 目录不存在"
+    record(FAIL, "插件文件", missing_dir)
     del REQUIRED_PLUGINS[:]  # 后续插件检查会跳过
 
 # ---------------------------------------------------------------- 2. 插件注册
 cfg = read_json(ROOT / "opencode.json")
-if cfg and isinstance(cfg.get("plugin"), list):
+if RUNTIME == "v2":
+    if cfg and isinstance(cfg.get("plugins"), list):
+        n = len(cfg["plugins"])
+        record(PASS if n >= 2 else FAIL, "插件注册", f"opencode.json \"plugins\" 注册 {n} 项" + ("" if n >= 2 else " — 应≥2（rules+gateway），重跑升级 --force"))
+    elif cfg:
+        record(FAIL, "插件注册", "opencode.json 无 plugins 数组")
+    else:
+        record(FAIL, "插件注册", "opencode.json 不存在或不可解析")
+elif cfg and isinstance(cfg.get("plugin"), list):
     n = len(cfg["plugin"])
     record(PASS if n >= 2 else FAIL, "插件注册", f"opencode.json 注册 {n} 项" + ("" if n >= 2 else " — 应≥2（rules+gateway），重跑升级 --force"))
 elif cfg:
@@ -160,20 +211,28 @@ else:
     record(FAIL, "插件注册", "opencode.json 不存在或不可解析")
 
 # ---------------------------------------------------------------- 2b. 话题注入（装了 context pack 才查）
-topic_files = [p for p in OPTIONAL_TOPIC_PLUGINS if (plugin_dir / p).is_file()]
-registry = read_json(O / "installed-packs.json")
+topic_files = [p for p in OPTIONAL_TOPIC_PLUGINS if plugin_present(plugin_dir, p, RUNTIME)]
 ctx_installed = bool(topic_files) or (
     isinstance(registry, dict) and isinstance(registry.get("packs"), dict) and bool(registry["packs"].get("fish-trail"))
 )
-inject_registered, inject_enabled = plugin_registration(cfg, TOPIC_INJECT)
+inject_registered, inject_enabled = plugin_registration(cfg, TOPIC_INJECT, RUNTIME)
 if not ctx_installed:
     record(SKIP, "话题注入", "未装 context pack（fish-trail）")
-elif not (plugin_dir / TOPIC_INJECT).is_file():
-    record(WARN, "话题注入", f"context pack 已装但缺 {TOPIC_INJECT} — 重跑升级 --force 补齐插件文件")
+elif not plugin_present(plugin_dir, TOPIC_INJECT, RUNTIME):
+    if RUNTIME == "v2":
+        record(WARN, "话题注入", f"context pack 已装但缺 {_plugin_basename(TOPIC_INJECT)}/index.ts — 重跑升级 --force 补齐插件文件")
+    else:
+        record(WARN, "话题注入", f"context pack 已装但缺 {TOPIC_INJECT} — 重跑升级 --force 补齐插件文件")
 elif not inject_registered:
-    record(WARN, "话题注入", f"{TOPIC_INJECT} 未在 opencode.json 注册（注入关闭）— 在 \"plugin\" 数组加一行: [\".opencode/plugin/{TOPIC_INJECT}\", {{\"enabled\": true}}]")
+    if RUNTIME == "v2":
+        record(WARN, "话题注入", f"{_plugin_basename(TOPIC_INJECT)} 未在 opencode.json 的 \"plugins\" 注册（注入关闭）— 在 \"plugins\" 数组加一项: {{\"package\": \"./.opencode/petfish-plugins/v2/{_plugin_basename(TOPIC_INJECT)}\", \"options\": {{\"enabled\": true}}}}")
+    else:
+        record(WARN, "话题注入", f"{TOPIC_INJECT} 未在 opencode.json 注册（注入关闭）— 在 \"plugin\" 数组加一行: [\".opencode/plugin/{TOPIC_INJECT}\", {{\"enabled\": true}}]")
 elif inject_enabled is False:
-    record(WARN, "话题注入", f"inject enabled:false（注入关闭）— 在 opencode.json 的 plugin tuple 里把 {TOPIC_INJECT} 的 \"enabled\" 设为 true")
+    if RUNTIME == "v2":
+        record(WARN, "话题注入", f"inject enabled:false（注入关闭）— 在 opencode.json 的 \"plugins\" 项里把 {_plugin_basename(TOPIC_INJECT)} 的 \"options.enabled\" 设为 true")
+    else:
+        record(WARN, "话题注入", f"inject enabled:false（注入关闭）— 在 opencode.json 的 plugin tuple 里把 {TOPIC_INJECT} 的 \"enabled\" 设为 true")
 else:
     record(PASS, "话题注入", "inject 开启（enabled=true）" if inject_enabled else "inject 开启（tuple 无 enabled 键=legacy 默认开）")
 
@@ -208,7 +267,7 @@ else:
     record(FAIL, "vault 自检", ".opencode/mcp/skill-vault/server.py 不存在")
 
 # ---------------------------------------------------------------- 5. 网关版本（防陈旧）
-gw = plugin_dir / "companion-gateway.ts"
+gw = plugin_file_path(plugin_dir, "companion-gateway.ts", RUNTIME)
 if gw.is_file():
     text = gw.read_text(encoding="utf-8", errors="replace")
     has_domains = "skill-index.json" in text and "domains" in text
@@ -333,11 +392,16 @@ if topic_files or ctx_installed:
     print("  topic 插件状态:")
     print(f"    {'plugin':<34}{'shipped':<10}{'installed':<11}{'enabled':<16}last-inject")
     for name in OPTIONAL_TOPIC_PLUGINS:
-        registered, enabled = plugin_registration(cfg, name)
+        registered, enabled = plugin_registration(cfg, name, RUNTIME)
         state = "unregistered" if not registered else "absent(=ON)" if enabled is None else "true" if enabled else "false"
         last = last_injection(ROOT) if name == TOPIC_INJECT else "-"
-        print(f"    {name:<34}{plugin_version(ROOT / TOPIC_PACK_PLUGIN_DIR / name):<10}"
-              f"{plugin_version(plugin_dir / name):<11}{state:<16}{last}")
+        if RUNTIME == "v2":
+            shipped_file = ROOT / "packs" / "core" / "fish-trail" / ".opencode" / "plugin" / "v2" / _plugin_basename(name) / "index.ts"
+        else:
+            shipped_file = ROOT / TOPIC_PACK_PLUGIN_DIR / name
+        installed_file = plugin_file_path(plugin_dir, name, RUNTIME)
+        print(f"    {name:<34}{plugin_version(shipped_file):<10}"
+              f"{plugin_version(installed_file):<11}{state:<16}{last}")
 print("─" * 62)
 verdict = "安装健康 — 全部新能力就位" if n_fail == 0 else f"{n_fail} 项失败 — 重跑升级: uv run https://raw.githubusercontent.com/kylecui/petfish.ai/master/install.py --pack all --force --platform <平台>"
 print(f"结果: {n_pass} PASS / {n_warn} WARN / {n_fail} FAIL / {n_skip} SKIP — {verdict}")

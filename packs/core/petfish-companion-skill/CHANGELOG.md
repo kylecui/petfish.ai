@@ -2,6 +2,19 @@
 
 所有重要变更记录在此。版本号遵循语义化版本（仅pack内部版本，独立于PEtFiSh项目版本）。
 
+## [1.14.0] — 2026-12-14
+
+### Added
+- **OpenCode v2 双运行时支持** — 包内新增 `.opencode/plugin/v2/{companion-gateway,governance,model-router,epistemic}/index.ts` 适配器与 `.opencode/plugin/lib/v2-helpers.ts`，与 `lib/plugin/`、`.opencode/plugin/` 保持三份字节一致；适配器通过 `../../lib/<module>` 复用共享逻辑，不运行时导入 `@opencode/plugin`。
+- pack manifest 新增可选 `plugins_v2` 通道：`["companion-gateway", "governance", "model-router", "epistemic"]`；v1 `plugins` 与 `plugin_count` 保持不变，默认 options 仍以 v1 条目为单一来源。
+
+### Changed
+- pack 版本 1.13.0 → 1.14.0。
+- `scripts/pre_release_check.py` 增加 v2 适配器契约与多副本一致性校验，并对 v1/v2 双运行时分别执行安装与 installed-payload 检查。
+
+### QA
+- 待 Wave 4 验证：完整 pytest 套件、TypeScript 插件测试套件、`pre_release_check.py`（v1 与 v2 本地门禁）。
+
 ## [1.13.0] — 2026-12-10
 
 ### Added

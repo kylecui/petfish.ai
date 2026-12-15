@@ -165,6 +165,58 @@ class TestPluginsField:
                 f"!= len(plugins) {len(data['plugins'])}"
             )
 
+    def test_plugins_v2_entries_have_matching_v1_plugin(self, manifest_path):
+        data = _load(manifest_path)
+        if "plugins_v2" not in data:
+            return
+        names = data["plugins_v2"]
+        assert isinstance(names, list), (
+            f"{manifest_path.parent.name}: 'plugins_v2' must be a list"
+        )
+        v1_bases = set()
+        for entry in data.get("plugins", []):
+            if isinstance(entry, str):
+                source = entry
+            elif isinstance(entry, dict):
+                source = (
+                    entry.get("source")
+                    or entry.get("path")
+                    or entry.get("src")
+                    or entry.get("target")
+                )
+            else:
+                continue
+            if isinstance(source, str) and source:
+                v1_bases.add(Path(source).stem)
+        missing = [
+            name
+            for name in names
+            if not isinstance(name, str) or name not in v1_bases
+        ]
+        assert not missing, (
+            f"{manifest_path.parent.name}: plugins_v2 entries without a matching "
+            f"v1 plugins entry: {missing}"
+        )
+
+    def test_plugins_v2_adapter_files_exist(self, manifest_path):
+        data = _load(manifest_path)
+        if "plugins_v2" not in data:
+            return
+        pack_dir = manifest_path.parent
+        missing = []
+        for name in data["plugins_v2"]:
+            if not isinstance(name, str) or not name:
+                missing.append(repr(name))
+                continue
+            adapter = (
+                pack_dir / ".opencode" / "plugin" / "v2" / name / "index.ts"
+            )
+            if not adapter.is_file():
+                missing.append(f".opencode/plugin/v2/{name}/index.ts")
+        assert not missing, (
+            f"{manifest_path.parent.name}: missing plugins_v2 adapter files: {missing}"
+        )
+
 
 # ---------------------------------------------------------------------------
 # Cross-pack alias uniqueness

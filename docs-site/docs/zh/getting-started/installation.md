@@ -137,6 +137,11 @@ uv run https://raw.githubusercontent.com/kylecui/petfish.ai/master/install.py --
 
 或运行`/petfish upgrade`查看升级命令。
 
+## OpenCode v2
+
+!!! note "OpenCode v2"
+    与 v1 并列支持 OpenCode v2，安装器在安装时选择插件布局。已有安装用 `install.py --upgrade --global --opencode-runtime v2`（或 `v1`）切换；在 `--offline` 下或 `--pack` 过滤漏掉拥有插件文件的 pack 时拒绝执行。详见安装指南中的 [OpenCode v2](https://github.com/kylecui/petfish.ai/blob/master/docs/agent-install.md)。
+
 ## 常见问题
 
 ??? tip "找不到uv"

@@ -1,6 +1,6 @@
 {
   "name": "petfish-companion-skill",
-  "version": "1.13.0",
+  "version": "1.14.0",
   "legacy_names": ["companion"],
   "description": "PEtFiSh Brain (鱼伴) — Sensing, routing, registry query, and marketplace search",
   "compatibility": "opencode",
@@ -28,6 +28,12 @@
     }
   ],
   "plugin_count": 4,
+  "plugins_v2": [
+    "companion-gateway",
+    "governance",
+    "model-router",
+    "epistemic"
+  ],
   "skills": [
     "fish-brain",
     "fish-market"

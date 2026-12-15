@@ -103,7 +103,7 @@ const INJECTED_STATE_FILENAME = "injected-block-state.json"
 // Build stamp written into injected-block-state.json, so a running install can
 // be told apart from the shipped version. Keep in step with the fish-trail
 // pack-manifest version.
-const PLUGIN_VERSION = "1.5.0"
+const PLUGIN_VERSION = "1.6.0"
 
 interface AdaptiveSwitch {
   ts: string

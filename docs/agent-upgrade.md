@@ -163,6 +163,8 @@ Any FAIL line carries its own fix hint (usually re-run Step 3 with `--force`). T
 
 4. **Native agents and governance/epistemic plugins (Companion 1.13.0)** — upgrading `companion` writes 11 agent files under `.opencode/agents/` and registers `governance.ts` (orchestrator guard, enabled by default) and `epistemic.ts` (opt-in, disabled by default). Pass `--default-agent sisyphus` to have the installer set `default_agent`; otherwise set `"default_agent": "sisyphus"` in the workspace's `opencode.json` (or in the user-level `~/.config/opencode/opencode.json` to apply to every workspace). Permission guidance for OpenCode 1.18.x (the plural `permissions:` key is inert) is in [docs/companion-gateway.md](companion-gateway.md).
 
+5. **Switch the OpenCode runtime (v1 ↔ v2)** — after upgrading an existing install, switch layouts with `uv run install.py --upgrade --global --opencode-runtime v2` (or `v1`). All installed packs migrate together, edited plugin options are carried forward, and `opencode.json` is backed up first. The switch is refused (nothing written) without `--upgrade`, with a `--skill` filter, under `--offline`, or with a `--pack` filter that omits a pack owning plugin files.
+
 ---
 
 ## Step 4: Handle legacy pack cleanup

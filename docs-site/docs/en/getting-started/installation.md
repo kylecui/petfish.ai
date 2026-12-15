@@ -137,6 +137,11 @@ uv run https://raw.githubusercontent.com/kylecui/petfish.ai/master/install.py --
 
 Or run `/petfish upgrade` to see the upgrade command.
 
+## OpenCode v2
+
+!!! note "OpenCode v2"
+    OpenCode v2 is supported alongside v1; the installer selects the plugin layout at install time. An existing install switches with `install.py --upgrade --global --opencode-runtime v2` (also `v1`); the switch is refused under `--offline` or with a `--pack` filter that omits a pack owning plugin files. See [OpenCode v2](https://github.com/kylecui/petfish.ai/blob/master/docs/agent-install.md) in the install guide.
+
 ## Troubleshooting
 
 ??? tip "uv not found"

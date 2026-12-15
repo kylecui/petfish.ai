@@ -321,6 +321,19 @@ PEtFiSh v3.x includes the programmatic Companion Gateway:
 
 ---
 
+## OpenCode v2
+
+PEtFiSh supports OpenCode v2 alongside v1. OpenCode v2 does not run v1 plugins, so the installer writes a different plugin layout depending on the runtime:
+
+- `--opencode-runtime auto|v1|v2` (or the environment variable `PETFiSH_OPENCODE_RUNTIME=v1|v2`) selects the runtime. `auto` is the default.
+- A fresh install runs `opencode --version` to pick the layout. An existing install keeps the runtime recorded in `installed-packs.json`.
+- Switch an existing install with `install.py --upgrade --global --opencode-runtime v2` (or `v1`). The switch migrates all installed packs together, carries edited plugin options forward, writes a backup of `opencode.json` first, and removes only installer-owned files. It is refused (nothing written) without `--upgrade`, with a `--skill` filter, under `--offline`, or with a `--pack` filter that omits a pack owning plugin files.
+- OpenCode v2 layout: `petfish-plugins/v2/<name>/index.ts` with shared code in `petfish-plugins/lib/`, registered under `"plugins"` in `opencode.json`. The v1 layout (`plugin/<name>.ts`, `"plugin"` tuples) is unchanged.
+- Unowned `.ts` files under `plugin/` are left in place with a warning (OpenCode v2 will try to load them).
+- `--uninstall` is registry-driven and ignores the runtime flag.
+
+---
+
 ## About PEtFiSh
 
 **GitHub**: https://github.com/kylecui/petfish.ai
