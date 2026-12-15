@@ -82,7 +82,7 @@ async function testVersionStamp() {
   const state = await inject(project(), "s1")
   const manifest = JSON.parse(readFileSync(MANIFEST, "utf-8")) as { version?: string }
 
-  assert(!!state && state.plugin_version === "1.5.0", `plugin_version is stamped (${String(state?.plugin_version)})`)
+  assert(!!state && state.plugin_version === "1.6.0", `plugin_version is stamped (${String(state?.plugin_version)})`)
   assert(!!state && state.plugin_version === manifest.version, `plugin_version matches the fish-trail pack-manifest version (${manifest.version})`)
 }
 

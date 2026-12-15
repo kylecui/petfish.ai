@@ -228,22 +228,28 @@ def assert_installed_payload(
     source_lib_dir,
     pack_name: str = "petfish-companion-skill",
     registry_agents=None,
+    runtime: str = "v1",
+    v2_plugins=None,
 ) -> "tuple[bool, list[str]]":
     """Assert an installed *target* directory has the expected pack payload.
 
     Pointable at ANY target directory (real install or a test fixture). Checks:
       a. ``.opencode/agents/`` holds exactly the declared flat ``<name>.md`` files
-      b. ``.opencode/plugin/lib/`` matches the source runtime set (names + SHA-256)
-         and contains no ``*.test.*`` files
-      c. every relative import from the installed governance/epistemic entrypoints
+      b. the plugin lib tree matches the source runtime set (names + SHA-256)
+         and contains no ``*.test.*`` files (v1: ``.opencode/plugin/lib/``;
+         v2: ``.opencode/petfish-plugins/lib/``)
+      c. every relative import from the installed plugin entrypoints
          (transitively through lib) resolves
-      d. ``opencode.json`` registers both entrypoints and no lib path as a plugin
+      d. ``opencode.json`` registers the entrypoints and no lib path as a plugin
+         (v1: ``"plugin"`` tuples; v2: ``"plugins"`` package objects)
       e. ``opencode.json`` does not set ``default_agent``
-      f. the companion registry entry's ``plugin_assets`` / ``agent_paths`` match
+      f. the companion registry entry's plugin/asset/agent ownership matches
 
     ``expected_agents`` is the exact set of agent files that must be present in
     the shared directory (both packs). ``registry_agents`` is the subset owned by
     *pack_name* in the registry; it defaults to ``expected_agents`` (fixtures).
+    ``runtime`` selects the v1 or v2 layout; ``v2_plugins`` lists the v2 adapter
+    names expected in an installed v2 target.
     Returns ``(ok, problems)``; every problem names the offending path.
     """
     target = Path(target)
@@ -252,6 +258,7 @@ def assert_installed_payload(
     if registry_agents is None:
         registry_agents = expected_agents
     registry_agents = list(registry_agents)
+    runtime = runtime if runtime in ("v1", "v2") else "v1"
     problems: list[str] = []
 
     # a. agents: exactly the declared flat <name>.md files
@@ -283,7 +290,11 @@ def assert_installed_payload(
     else:
         problems.append(f"missing source lib dir: {source_lib}")
 
-    target_lib = target / ".opencode" / "plugin" / RUNTIME_LIB_SUBDIR
+    if runtime == "v2":
+        lib_prefix = ".opencode/petfish-plugins/lib"
+    else:
+        lib_prefix = ".opencode/plugin/lib"
+    target_lib = target / Path(lib_prefix)
     target_lib_names: set[str] = set()
     target_lib_hashes: dict[str, str] = {}
     if target_lib.is_dir():
@@ -292,29 +303,49 @@ def assert_installed_payload(
                 continue
             rel = path.relative_to(target_lib).as_posix()
             if _is_test_file(path.name):
-                problems.append(f"test file shipped in plugin lib: .opencode/plugin/lib/{rel}")
+                problems.append(f"test file shipped in plugin lib: {lib_prefix}/{rel}")
                 continue
             target_lib_names.add(rel)
             target_lib_hashes[rel] = _sha256_file(path)
     else:
-        problems.append("missing installed lib directory: .opencode/plugin/lib/")
+        problems.append(f"missing installed lib directory: {lib_prefix}/")
 
     for rel in sorted(source_lib_names - target_lib_names):
-        problems.append(f"missing lib file: .opencode/plugin/lib/{rel}")
+        problems.append(f"missing lib file: {lib_prefix}/{rel}")
     for rel in sorted(target_lib_names - source_lib_names):
-        problems.append(f"unexpected lib file: .opencode/plugin/lib/{rel}")
+        problems.append(f"unexpected lib file: {lib_prefix}/{rel}")
     for rel in sorted(source_lib_names & target_lib_names):
         if source_lib_hashes[rel] != target_lib_hashes[rel]:
-            problems.append(f"lib file hash mismatch: .opencode/plugin/lib/{rel}")
+            problems.append(f"lib file hash mismatch: {lib_prefix}/{rel}")
 
-    # c. import closure from governance/epistemic (transitively through lib)
+    # c. import closure from the installed entrypoints (transitively through lib)
     entry_files = []
-    for name in GOVERNANCE_ENTRYPOINTS:
-        entry = target / ".opencode" / "plugin" / name
-        if entry.is_file():
-            entry_files.append(entry)
-        else:
-            problems.append(f"missing installed entrypoint: .opencode/plugin/{name}")
+    if runtime == "v2":
+        installed_v2_root = target / ".opencode" / "petfish-plugins" / "v2"
+        expected_v2 = (
+            list(v2_plugins)
+            if v2_plugins is not None
+            else sorted(
+                path.parent.name
+                for path in installed_v2_root.glob("*/index.ts")
+                if path.is_file()
+            )
+        )
+        for name in expected_v2:
+            entry = installed_v2_root / name / "index.ts"
+            if entry.is_file():
+                entry_files.append(entry)
+            else:
+                problems.append(
+                    f"missing installed v2 plugin: .opencode/petfish-plugins/v2/{name}/index.ts"
+                )
+    else:
+        for name in GOVERNANCE_ENTRYPOINTS:
+            entry = target / ".opencode" / "plugin" / name
+            if entry.is_file():
+                entry_files.append(entry)
+            else:
+                problems.append(f"missing installed entrypoint: .opencode/plugin/{name}")
     for unresolved in find_unresolved_imports(entry_files):
         problems.append(f"unresolved import: {unresolved}")
 
@@ -329,24 +360,72 @@ def assert_installed_payload(
             problems.append(f"opencode.json: unreadable ({exc})")
             config = None
         if isinstance(config, dict):
-            plugins = config.get("plugin")
-            if not isinstance(plugins, list):
-                problems.append("opencode.json: 'plugin' is not a list")
+            if runtime == "v2":
+                plugins = config.get("plugins")
+                if not isinstance(plugins, list):
+                    problems.append("opencode.json: 'plugins' is not a list")
+                else:
+                    plugin_packages = []
+                    for item in plugins:
+                        if not isinstance(item, dict):
+                            problems.append(
+                                f"opencode.json plugins[] entry is not an object: {item!r}"
+                            )
+                            continue
+                        package = item.get("package")
+                        if not isinstance(package, str) or not package:
+                            problems.append(
+                                f"opencode.json plugins[] entry missing package: {item!r}"
+                            )
+                            continue
+                        plugin_packages.append(_norm_rel(package))
+                    for name in expected_v2:
+                        suffix = f"petfish-plugins/v2/{name}"
+                        if not any(
+                            package == suffix or package.endswith("/" + suffix)
+                            for package in plugin_packages
+                        ):
+                            problems.append(
+                                f"opencode.json plugins[] missing {suffix}"
+                            )
+                    for package in plugin_packages:
+                        if "/lib/" in package or package.endswith("/lib"):
+                            problems.append(
+                                f"opencode.json registers lib path as plugin: {package}"
+                            )
+                legacy_plugins = config.get("plugin")
+                if legacy_plugins is not None and not isinstance(legacy_plugins, list):
+                    problems.append("opencode.json: 'plugin' is not a list")
+                elif isinstance(legacy_plugins, list):
+                    for item in legacy_plugins:
+                        value = item[0] if isinstance(item, (list, tuple)) and item else item
+                        if isinstance(value, str) and _norm_rel(value).startswith(
+                            ".opencode/plugin/"
+                        ):
+                            problems.append(
+                                f"opencode.json plugin[] registers v1 path: {_norm_rel(value)}"
+                            )
+                if (target / ".opencode" / "plugin").exists():
+                    problems.append("unexpected v1 plugin directory: .opencode/plugin/")
             else:
-                plugin_paths = []
-                for entry in plugins:
-                    value = entry[0] if isinstance(entry, (list, tuple)) and entry else entry
-                    if isinstance(value, str):
-                        plugin_paths.append(_norm_rel(value))
-                for name in GOVERNANCE_ENTRYPOINTS:
-                    want = f".opencode/plugin/{name}"
-                    if want not in plugin_paths:
-                        problems.append(f"opencode.json plugin[] missing {want}")
-                for plugin_path in plugin_paths:
-                    if "/lib/" in plugin_path or plugin_path.startswith("lib/"):
-                        problems.append(
-                            f"opencode.json registers lib path as plugin: {plugin_path}"
-                        )
+                plugins = config.get("plugin")
+                if not isinstance(plugins, list):
+                    problems.append("opencode.json: 'plugin' is not a list")
+                else:
+                    plugin_paths = []
+                    for entry in plugins:
+                        value = entry[0] if isinstance(entry, (list, tuple)) and entry else entry
+                        if isinstance(value, str):
+                            plugin_paths.append(_norm_rel(value))
+                    for name in GOVERNANCE_ENTRYPOINTS:
+                        want = f".opencode/plugin/{name}"
+                        if want not in plugin_paths:
+                            problems.append(f"opencode.json plugin[] missing {want}")
+                    for plugin_path in plugin_paths:
+                        if "/lib/" in plugin_path or plugin_path.startswith("lib/"):
+                            problems.append(
+                                f"opencode.json registers lib path as plugin: {plugin_path}"
+                            )
             if "default_agent" in config:
                 problems.append(
                     "opencode.json must not set default_agent "
@@ -363,11 +442,17 @@ def assert_installed_payload(
         except (OSError, ValueError) as exc:
             problems.append(f"installed-packs.json: unreadable ({exc})")
             registry = None
+        if runtime == "v2":
+            recorded = registry.get("opencode_runtime") if isinstance(registry, dict) else None
+            if recorded != "v2":
+                problems.append(
+                    f"registry opencode_runtime is {recorded!r}, expected 'v2'"
+                )
         entry = ((registry or {}).get("packs") or {}).get(pack_name) if isinstance(registry, dict) else None
         if not isinstance(entry, dict):
             problems.append(f"registry missing entry for pack '{pack_name}'")
         else:
-            expected_assets = {f".opencode/plugin/lib/{rel}" for rel in source_lib_names}
+            expected_assets = {f"{lib_prefix}/{rel}" for rel in source_lib_names}
             expected_agent_paths = {f".opencode/agents/{name}.md" for name in registry_agents}
             for label in ("plugin_assets", "agent_paths"):
                 for value in entry.get(label) or []:
@@ -385,6 +470,16 @@ def assert_installed_payload(
                 problems.append(f"registry agent_paths missing {value}")
             for value in sorted(agent_paths - expected_agent_paths):
                 problems.append(f"registry agent_paths unexpected {value}")
+            if runtime == "v2":
+                expected_plugin_paths = {
+                    f".opencode/petfish-plugins/v2/{name}/index.ts"
+                    for name in expected_v2
+                }
+                reg_plugins = {_norm_rel(v) for v in (entry.get("plugins") or [])}
+                for value in sorted(expected_plugin_paths - reg_plugins):
+                    problems.append(f"registry plugins missing {value}")
+                for value in sorted(reg_plugins - expected_plugin_paths):
+                    problems.append(f"registry plugins unexpected {value}")
 
     return (not problems, problems)
 
@@ -406,31 +501,43 @@ def check_ci_green():
         print("  PASS: CI green on master")
 
 
-def check_install():
-    """2. All packs must install to a clean temp dir."""
-    print("[2/4] Installing all packs to temp dir...")
-    tmpdir = Path(tempfile.mkdtemp(prefix="petfish-release-check-"))
+def _install_all_packs(runtime: str):
+    """Install ``--pack all`` into a clean temp dir for one runtime."""
+    print(f"  Installing all packs to temp dir (runtime={runtime})...")
+    tmpdir = Path(tempfile.mkdtemp(prefix=f"petfish-release-check-{runtime}-"))
+    env = dict(os.environ)
+    env["PETFiSH_OPENCODE_RUNTIME"] = runtime
     r = run(
         ["uv", "run", str(REPO_ROOT / "install.py"),
          "--pack", "all", "--force", "--target", str(tmpdir),
          "--platform", "opencode"],
-        cwd=REPO_ROOT, check=False,
+        cwd=REPO_ROOT, check=False, env=env,
     )
     if r.returncode != 0:
-        failures.append(f"Install: exit code {r.returncode}")
-        print(f"  FAIL: install exited {r.returncode}")
+        failures.append(f"Install ({runtime}): exit code {r.returncode}")
+        print(f"  FAIL ({runtime}): install exited {r.returncode}")
         print(f"  stderr tail: {r.stderr[-500:] if r.stderr else '(empty)'}")
         shutil.rmtree(tmpdir, ignore_errors=True)
         return None
     skills_dir = tmpdir / ".opencode" / "skills"
     if not skills_dir.is_dir():
-        failures.append("Install: .opencode/skills/ not created")
-        print("  FAIL: skills dir missing")
+        failures.append(f"Install ({runtime}): .opencode/skills/ not created")
+        print(f"  FAIL ({runtime}): skills dir missing")
         shutil.rmtree(tmpdir, ignore_errors=True)
         return None
     pack_count = len(list(skills_dir.iterdir()))
-    print(f"  PASS: {pack_count} skills installed")
+    print(f"  PASS ({runtime}): {pack_count} skills installed")
     return tmpdir
+
+
+def check_install():
+    """2. All packs must install to a clean temp dir (v1 AND v2)."""
+    print("[2/4] Installing all packs to temp dir (v1 + v2)...")
+    v1_tmpdir = _install_all_packs("v1")
+    v2_tmpdir = _install_all_packs("v2")
+    if v2_tmpdir:
+        shutil.rmtree(v2_tmpdir, ignore_errors=True)
+    return v1_tmpdir
 
 
 def check_validators_in_install(tmpdir: Path):
@@ -771,16 +878,28 @@ def _stderr_tail(proc, limit: int = 800) -> str:
 def check_installed_payload() -> "tuple[bool, str]":
     """3. Real install of companion+course must produce the complete payload.
 
-    Installs into a fresh temp target with the installer invoked via
-    ``sys.executable`` (works offline / in a container) and isolated
-    ``HOME``/``USERPROFILE`` so no user-global state is read or written. When a
-    payload assertion fails, the failure names the offending path. A second
-    install then uninstalls ONLY the companion pack and asserts file ownership
-    (owned files gone, sentinels and the other pack's agents intact).
+    Runs the full install + uninstall round-trip for BOTH runtimes
+    (``PETFiSH_OPENCODE_RUNTIME=v1`` and ``=v2``). Returns
+    ``(all_ok, combined_detail)``.
     """
-    print("[3/10] Checking installed payload (real install + uninstall round-trip)...")
-    work_root = Path(tempfile.mkdtemp(prefix="petfish-installed-payload-"))
-    isolated_home = Path(tempfile.mkdtemp(prefix="petfish-installed-home-"))
+    print(
+        "[3/10] Checking installed payload "
+        "(real install + uninstall round-trip, v1 + v2)..."
+    )
+    overall_ok = True
+    details: list[str] = []
+    for runtime in ("v1", "v2"):
+        ok, detail = _check_installed_payload_for_runtime(runtime)
+        overall_ok = overall_ok and ok
+        details.append(f"{runtime}: {detail}")
+    return overall_ok, " | ".join(details)
+
+
+def _check_installed_payload_for_runtime(runtime: str) -> "tuple[bool, str]":
+    """Installed-payload gate for one runtime (``v1`` or ``v2``)."""
+    print(f"  [3/10] runtime={runtime}: install + payload + uninstall round-trip...")
+    work_root = Path(tempfile.mkdtemp(prefix=f"petfish-installed-payload-{runtime}-"))
+    isolated_home = Path(tempfile.mkdtemp(prefix=f"petfish-installed-home-{runtime}-"))
     tmp_primary = work_root / "primary"
     tmp_roundtrip = work_root / "roundtrip"
     tmp_primary.mkdir()
@@ -788,6 +907,7 @@ def check_installed_payload() -> "tuple[bool, str]":
     env = dict(os.environ)
     env["HOME"] = str(isolated_home)
     env["USERPROFILE"] = str(isolated_home)
+    env["PETFiSH_OPENCODE_RUNTIME"] = runtime
 
     def _install_cmd(target: Path) -> list[str]:
         return [
@@ -803,6 +923,21 @@ def check_installed_payload() -> "tuple[bool, str]":
         companion_agents = _manifest_agents(COMPANION_MANIFEST)
         course_agents = _manifest_agents(COURSE_MANIFEST)
         expected_agents = companion_agents + course_agents
+        companion_manifest_data = json.loads(
+            Path(COMPANION_MANIFEST).read_text(encoding="utf-8")
+        )
+        companion_v2_plugins = [
+            name
+            for name in companion_manifest_data.get("plugins_v2") or []
+            if isinstance(name, str) and name
+        ]
+        # system-prompt-rules is the legacy L1 v2 entrypoint shipped by every
+        # L1 pack (companion + course both claim it; registered once).
+        expected_v2_plugins = (
+            list(companion_v2_plugins) + ["system-prompt-rules"]
+            if runtime == "v2"
+            else None
+        )
         lib_count = sum(
             1
             for path in COMPANION_LIB_SRC.rglob("*")
@@ -819,6 +954,8 @@ def check_installed_payload() -> "tuple[bool, str]":
         ok, problems = assert_installed_payload(
             tmp_primary, expected_agents, COMPANION_LIB_SRC,
             registry_agents=companion_agents,
+            runtime=runtime,
+            v2_plugins=expected_v2_plugins,
         )
         if not ok:
             for problem in problems:
@@ -839,6 +976,8 @@ def check_installed_payload() -> "tuple[bool, str]":
 
         sentinel_agent = tmp_roundtrip / ".opencode" / "agents" / "user-file.md"
         sentinel_plugin = tmp_roundtrip / ".opencode" / "plugin" / "user-plugin.ts"
+        sentinel_agent.parent.mkdir(parents=True, exist_ok=True)
+        sentinel_plugin.parent.mkdir(parents=True, exist_ok=True)
         sentinel_agent.write_text("user sentinel agent\n", encoding="utf-8")
         sentinel_plugin.write_text("// user sentinel plugin\n", encoding="utf-8")
 
@@ -861,32 +1000,63 @@ def check_installed_payload() -> "tuple[bool, str]":
                 roundtrip_problems.append(
                     f"uninstall left owned agent: .opencode/agents/{name}.md"
                 )
-        companion_plugin_names: list[str] = []
-        for entry in json.loads(
-            Path(COMPANION_MANIFEST).read_text(encoding="utf-8")
-        ).get("plugins") or []:
-            if isinstance(entry, str):
-                rel = entry
-            elif isinstance(entry, dict):
-                rel = (
-                    entry.get("target") or entry.get("source")
-                    or entry.get("path") or entry.get("src")
-                )
-            else:
-                rel = None
-            if isinstance(rel, str) and rel:
-                companion_plugin_names.append(Path(rel).name)
-        for name in companion_plugin_names:
-            if (tmp_roundtrip / ".opencode" / "plugin" / name).exists():
+        if runtime == "v2":
+            for name in companion_v2_plugins:
+                if (
+                    tmp_roundtrip
+                    / ".opencode"
+                    / "petfish-plugins"
+                    / "v2"
+                    / name
+                    / "index.ts"
+                ).exists():
+                    roundtrip_problems.append(
+                        f"uninstall left owned v2 plugin: "
+                        f".opencode/petfish-plugins/v2/{name}/index.ts"
+                    )
+            if not (
+                tmp_roundtrip
+                / ".opencode"
+                / "petfish-plugins"
+                / "v2"
+                / "system-prompt-rules"
+                / "index.ts"
+            ).is_file():
                 roundtrip_problems.append(
-                    f"uninstall left owned plugin: .opencode/plugin/{name}"
+                    "uninstall removed shared v2 plugin: "
+                    ".opencode/petfish-plugins/v2/system-prompt-rules/index.ts"
                 )
-        if not (tmp_roundtrip / ".opencode" / "plugin" / "system-prompt-rules.ts").is_file():
-            roundtrip_problems.append(
-                "uninstall removed shared plugin: .opencode/plugin/system-prompt-rules.ts"
-            )
-        if not (tmp_roundtrip / ".opencode" / "plugin" / "lib").exists():
-            roundtrip_problems.append("uninstall removed shared .opencode/plugin/lib/")
+            if not (tmp_roundtrip / ".opencode" / "petfish-plugins" / "lib").exists():
+                roundtrip_problems.append(
+                    "uninstall removed shared .opencode/petfish-plugins/lib/"
+                )
+        else:
+            companion_plugin_names: list[str] = []
+            for entry in json.loads(
+                Path(COMPANION_MANIFEST).read_text(encoding="utf-8")
+            ).get("plugins") or []:
+                if isinstance(entry, str):
+                    rel = entry
+                elif isinstance(entry, dict):
+                    rel = (
+                        entry.get("target") or entry.get("source")
+                        or entry.get("path") or entry.get("src")
+                    )
+                else:
+                    rel = None
+                if isinstance(rel, str) and rel:
+                    companion_plugin_names.append(Path(rel).name)
+            for name in companion_plugin_names:
+                if (tmp_roundtrip / ".opencode" / "plugin" / name).exists():
+                    roundtrip_problems.append(
+                        f"uninstall left owned plugin: .opencode/plugin/{name}"
+                    )
+            if not (tmp_roundtrip / ".opencode" / "plugin" / "system-prompt-rules.ts").is_file():
+                roundtrip_problems.append(
+                    "uninstall removed shared plugin: .opencode/plugin/system-prompt-rules.ts"
+                )
+            if not (tmp_roundtrip / ".opencode" / "plugin" / "lib").exists():
+                roundtrip_problems.append("uninstall removed shared .opencode/plugin/lib/")
         if not sentinel_agent.is_file():
             roundtrip_problems.append("uninstall removed user sentinel: .opencode/agents/user-file.md")
         if not sentinel_plugin.is_file():
@@ -922,12 +1092,20 @@ def check_installed_payload() -> "tuple[bool, str]":
                 f"course uninstall exited {course_uninstall.returncode}: "
                 f"{_stderr_tail(course_uninstall)}"
             )
-        if (tmp_roundtrip / ".opencode" / "plugin" / "system-prompt-rules.ts").exists():
-            course_problems.append(
-                "course uninstall left .opencode/plugin/system-prompt-rules.ts"
-            )
-        if (tmp_roundtrip / ".opencode" / "plugin" / "lib").exists():
-            course_problems.append("course uninstall left .opencode/plugin/lib/")
+        if runtime == "v2":
+            if (
+                tmp_roundtrip / ".opencode" / "petfish-plugins"
+            ).exists():
+                course_problems.append(
+                    "course uninstall left .opencode/petfish-plugins/"
+                )
+        else:
+            if (tmp_roundtrip / ".opencode" / "plugin" / "system-prompt-rules.ts").exists():
+                course_problems.append(
+                    "course uninstall left .opencode/plugin/system-prompt-rules.ts"
+                )
+            if (tmp_roundtrip / ".opencode" / "plugin" / "lib").exists():
+                course_problems.append("course uninstall left .opencode/plugin/lib/")
         if course_problems:
             for problem in course_problems:
                 failures.append(f"Installed payload: {problem}")
@@ -955,6 +1133,200 @@ def check_installed_payload() -> "tuple[bool, str]":
         shutil.rmtree(isolated_home, ignore_errors=True)
 
 
+COMPANION_V2_PLUGINS = (
+    "companion-gateway",
+    "governance",
+    "model-router",
+    "epistemic",
+)
+FISH_TRAIL_V2_PLUGINS = (
+    "system-prompt-context-inject",
+    "topic-context-filter",
+)
+
+
+def check_v2_parity(repo_root=None) -> "tuple[bool, str]":
+    """11. v2 adapter + lib parity with exact per-tree file-sets.
+
+    - companion: 4 adapters + ``lib/v2-helpers.ts`` + the full non-test lib,
+      3-copy parity (``lib/plugin/``, ``.opencode/plugin/``, pack).
+    - fish-trail: 2 adapters + ``lib/{inject,v2-helpers}.ts``, 3-copy parity.
+    - system-prompt-rules: 1 adapter, 2-copy parity.
+    - each pack's v2 adapter import closure resolves inside the pack.
+    """
+    root = REPO_ROOT if repo_root is None else Path(repo_root)
+    print("[11/12] Checking v2 plugin parity (adapters + lib)...")
+    problems: list[str] = []
+
+    companion_trees = [
+        root / "lib" / "plugin",
+        root / ".opencode" / "plugin",
+        root / "packs" / "core" / "petfish-companion-skill" / ".opencode" / "plugin",
+    ]
+    companion_lib_names: set[str] = {"v2-helpers.ts"}
+    for tree in companion_trees:
+        companion_lib_names |= _runtime_lib_names(tree)
+    companion_files = [
+        f"v2/{name}/index.ts" for name in COMPANION_V2_PLUGINS
+    ] + [f"lib/{name}" for name in sorted(companion_lib_names)]
+    problems.extend(
+        f"companion: {problem}"
+        for problem in check_tree_parity(companion_trees, companion_files)
+    )
+
+    fish_trail_trees = [
+        root / "lib" / "plugin",
+        root / ".opencode" / "plugin",
+        root / "packs" / "core" / "fish-trail" / ".opencode" / "plugin",
+    ]
+    fish_trail_files = [
+        f"v2/{name}/index.ts" for name in FISH_TRAIL_V2_PLUGINS
+    ] + ["lib/inject.ts", "lib/v2-helpers.ts"]
+    problems.extend(
+        f"fish-trail: {problem}"
+        for problem in check_tree_parity(fish_trail_trees, fish_trail_files)
+    )
+
+    for label, trees, plugins in (
+        ("companion", companion_trees, COMPANION_V2_PLUGINS),
+        ("fish-trail", fish_trail_trees, FISH_TRAIL_V2_PLUGINS),
+    ):
+        pack_tree = trees[-1]
+        entries = [
+            pack_tree / "v2" / name / "index.ts"
+            for name in plugins
+            if (pack_tree / "v2" / name / "index.ts").is_file()
+        ]
+        for unresolved in find_unresolved_imports(entries):
+            problems.append(f"{label} pack import closure: {unresolved}")
+
+    rules_trees = [root / "lib" / "plugin", root / ".opencode" / "plugin"]
+    rules_files = ["v2/system-prompt-rules/index.ts"]
+    problems.extend(
+        f"system-prompt-rules: {problem}"
+        for problem in check_tree_parity(rules_trees, rules_files)
+    )
+
+    if problems:
+        for problem in problems:
+            failures.append(f"v2 parity: {problem}")
+        detail = "; ".join(problems)
+        print(f"  FAIL: {len(problems)} issue(s):")
+        for problem in problems:
+            print(f"    └─ {problem}")
+        return False, detail
+
+    detail = (
+        f"companion {len(companion_files)} file(s) x 3 trees; "
+        f"fish-trail {len(fish_trail_files)} file(s) x 3 trees; "
+        f"system-prompt-rules {len(rules_files)} file(s) x 2 trees; "
+        "pack v2 import closures resolve"
+    )
+    print(f"  PASS: {detail}")
+    return True, detail
+
+
+_V2_DEFAULT_EXPORT_RE = re.compile(r"\bexport\s+default\b")
+_V2_FORBIDDEN_IMPORT_RE = re.compile(
+    r"""(?:\bfrom\s*|\bimport\s*\(\s*|\brequire\s*\(\s*|\bimport\s+)["']@opencode(?:-ai)?/plugin(?:[/"'])"""
+)
+_V2_REBIND_RE = re.compile(r"\b[A-Za-z_$][\w$]*\.(?:system|messages)\s*\+?=(?![=>])")
+
+
+def _strip_ts_comments(text: str) -> str:
+    """Remove TS line/block comments while preserving strings and newlines."""
+    out: list[str] = []
+    i = 0
+    n = len(text)
+    state = None  # None | "'" | '"' | "`" | "block" | "line"
+    while i < n:
+        ch = text[i]
+        nxt = text[i + 1] if i + 1 < n else ""
+        if state == "line":
+            if ch == "\n":
+                state = None
+                out.append(ch)
+            i += 1
+            continue
+        if state == "block":
+            if ch == "*" and nxt == "/":
+                state = None
+                i += 2
+            else:
+                if ch == "\n":
+                    out.append(ch)
+                i += 1
+            continue
+        if state is not None:
+            out.append(ch)
+            if ch == "\\" and i + 1 < n:
+                out.append(text[i + 1])
+                i += 2
+                continue
+            if ch == state:
+                state = None
+            i += 1
+            continue
+        if ch == "/" and nxt == "/":
+            state = "line"
+            i += 2
+            continue
+        if ch == "/" and nxt == "*":
+            state = "block"
+            i += 2
+            continue
+        if ch in ("'", '"', "`"):
+            state = ch
+            out.append(ch)
+            i += 1
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def check_v2_contracts(repo_root=None) -> "tuple[bool, str]":
+    """12. v2 adapter contracts: default export, no runtime plugin import, no rebind."""
+    root = REPO_ROOT if repo_root is None else Path(repo_root)
+    print(
+        "[12/12] Checking v2 adapter contracts "
+        "(export default, no @opencode/plugin import, no ev.system/messages rebind)..."
+    )
+    v2_files = sorted((root / "lib" / "plugin" / "v2").glob("*/index.ts"))
+    problems: list[str] = []
+    if not v2_files:
+        problems.append("no v2 adapter files under lib/plugin/v2/*/index.ts")
+    for path in v2_files:
+        rel = path.relative_to(root).as_posix()
+        text = path.read_text(encoding="utf-8", errors="replace")
+        code = _strip_ts_comments(text)
+        if not _V2_DEFAULT_EXPORT_RE.search(code):
+            problems.append(f"{rel}: missing 'export default'")
+        for match in _V2_FORBIDDEN_IMPORT_RE.finditer(code):
+            problems.append(
+                f"{rel}: forbidden runtime plugin import "
+                f"({match.group(0).strip()!r})"
+            )
+        for match in _V2_REBIND_RE.finditer(code):
+            problems.append(
+                f"{rel}: rebinding a shared hook output "
+                f"({match.group(0).strip()!r})"
+            )
+
+    if problems:
+        for problem in problems:
+            failures.append(f"v2 contract: {problem}")
+        detail = "; ".join(problems)
+        print(f"  FAIL: {len(problems)} issue(s):")
+        for problem in problems:
+            print(f"    └─ {problem}")
+        return False, detail
+
+    detail = f"{len(v2_files)} adapter file(s), export default present, no runtime plugin imports, no system/messages rebinds"
+    print(f"  PASS: {detail}")
+    return True, detail
+
+
 def _companion_manifest_agents(repo_root: Path) -> list[str]:
     return _manifest_agents(
         repo_root / "packs" / "core" / "petfish-companion-skill" / "pack-manifest.json"
@@ -969,10 +1341,7 @@ def _runtime_lib_names(plugin_dir: Path) -> "set[str]":
     for path in lib_dir.rglob("*"):
         if not path.is_file() or _is_test_file(path.name):
             continue
-        rel = path.relative_to(lib_dir)
-        if "v2" in rel.parts:
-            continue
-        names.add(rel.as_posix())
+        names.add(path.relative_to(lib_dir).as_posix())
     return names
 
 
@@ -982,7 +1351,7 @@ def check_companion_parity(repo_root=None) -> "tuple[bool, str]":
     - ``governance.ts``, ``epistemic.ts`` and every non-test file under
       ``lib/plugin/lib/`` must be byte-identical across ``lib/plugin/``,
       ``.opencode/plugin/`` and the companion pack's ``.opencode/plugin/``
-      (``*.test.*`` and ``v2/`` excluded).
+      (``*.test.*`` excluded).
     - Each agent in the companion manifest's ``agents`` must be byte-identical
       between repo ``.opencode/agent/<name>.md`` (singular) and the pack copy
       ``.opencode/agents/<name>.md`` (plural).
@@ -1102,6 +1471,8 @@ CHECKS = [
     ("plugin-contracts", "Plugin hooks mutate, never rebind output", check_plugin_contracts),
     ("topic-plugin-parity", "Topic plugin 3-copy parity + manifest channel", check_topic_plugin_parity),
     ("companion-parity", "Governance/epistemic+lib 3-copy parity and dev<->pack agent parity", check_companion_parity),
+    ("v2-parity", "v2 adapters + lib 3-copy/2-copy parity and pack import closure", check_v2_parity),
+    ("v2-contracts", "v2 adapters export default, no runtime plugin import, no rebind", check_v2_contracts),
 ]
 
 
@@ -1151,6 +1522,10 @@ def main(argv=None):
         check_topic_plugin_parity()
         print()
         check_companion_parity()
+        print()
+        check_v2_parity()
+        print()
+        check_v2_contracts()
 
     print()
     print("=" * 60)

@@ -1558,6 +1558,9 @@ def _validate_registry(registry: dict, reg_path: Path) -> None:
     packs = registry.get("packs")
     if not isinstance(packs, dict):
         raise bad("'packs' is not an object")
+    runtime = registry.get("opencode_runtime")
+    if runtime is not None and runtime not in VALID_OPENCODE_RUNTIMES:
+        raise bad("'opencode_runtime' must be 'v1' or 'v2'")
     for name, entry in packs.items():
         if not isinstance(name, str) or not isinstance(entry, dict):
             raise bad(f"pack entry {name!r} is not an object")
@@ -1595,6 +1598,258 @@ def _validate_registry(registry: dict, reg_path: Path) -> None:
             value = entry.get(field)
             if value is not None and not isinstance(value, bool):
                 raise bad(f"{field!r} of {name!r} is not a boolean")
+
+
+# ---------------------------------------------------------------------------
+# OpenCode runtime selection (v1 flat plugins vs v2 directory plugins)
+# ---------------------------------------------------------------------------
+ENV_OPENCODE_RUNTIME = "PETFiSH_OPENCODE_RUNTIME"
+VALID_OPENCODE_RUNTIMES = ("v1", "v2")
+RUNTIME_MIGRATION_FILENAME = ".petfish-runtime-migration.json"
+V2_PLUGIN_DIR = "petfish-plugins"
+# Default options for the legacy L1 channel's v2 plugins (v1 tuples are the
+# single source of truth for manifest plugins; these have no manifest entry).
+V2_L1_PLUGIN_OPTIONS: dict[str, dict] = {"system-prompt-rules": {"mode": "all"}}
+
+_UNDETECTED = object()
+_detected_runtime_cache: "object | str | None" = _UNDETECTED
+
+
+def _reset_opencode_runtime_cache() -> None:
+    """Test helper: forget the memoized ``opencode --version`` result."""
+    global _detected_runtime_cache
+    _detected_runtime_cache = _UNDETECTED
+
+
+def detect_opencode_runtime() -> "str | None":
+    """Return ``"v2"``/``"v1"`` from ``opencode --version`` or ``None``.
+
+    A missing binary is silent; any other failure (non-zero exit, timeout,
+    unparseable output, unsupported major version) prints exactly one warning
+    line and returns ``None`` so the caller falls back to ``"v1"``.
+    """
+    global _detected_runtime_cache
+    if _detected_runtime_cache is not _UNDETECTED:
+        return _detected_runtime_cache  # type: ignore[return-value]
+    result = _detect_opencode_runtime_uncached()
+    _detected_runtime_cache = result
+    return result
+
+
+def _detect_opencode_runtime_uncached() -> "str | None":
+    try:
+        proc = subprocess.run(
+            ["opencode", "--version"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+    except FileNotFoundError:
+        return None
+    except subprocess.TimeoutExpired:
+        log_warn("'opencode --version' timed out; assuming OpenCode v1")
+        return None
+    except OSError as exc:
+        log_warn(f"'opencode --version' failed ({exc}); assuming OpenCode v1")
+        return None
+    if proc.returncode != 0:
+        log_warn(
+            f"'opencode --version' exited {proc.returncode}; assuming OpenCode v1"
+        )
+        return None
+    text = f"{proc.stdout or ''} {proc.stderr or ''}".strip()
+    match = re.search(r"(\d+)\.(\d+)", text) or re.search(r"(\d+)", text)
+    if not match:
+        log_warn(
+            f"cannot parse 'opencode --version' output ({text!r}); "
+            "assuming OpenCode v1"
+        )
+        return None
+    major = int(match.group(1))
+    if major == 1:
+        return "v1"
+    if major == 2:
+        return "v2"
+    log_warn(
+        f"unsupported OpenCode major version {major}; assuming OpenCode v1"
+    )
+    return None
+
+
+def _explicit_opencode_runtime(flag_value) -> "str | None":
+    """CLI flag (v1/v2) wins over ``PETFiSH_OPENCODE_RUNTIME`` (v1/v2)."""
+    if isinstance(flag_value, str) and flag_value in VALID_OPENCODE_RUNTIMES:
+        return flag_value
+    env = os.environ.get(ENV_OPENCODE_RUNTIME, "").strip().lower()
+    if env in VALID_OPENCODE_RUNTIMES:
+        return env
+    return None
+
+
+def recorded_opencode_runtime(registry: dict) -> str:
+    """The runtime recorded for an existing scope (a missing field means v1)."""
+    value = (registry or {}).get("opencode_runtime")
+    return value if value in VALID_OPENCODE_RUNTIMES else "v1"
+
+
+def _suggest_migration_command(requested: str, use_global: bool = False) -> str:
+    parts = ["install.py", "--upgrade"]
+    if use_global:
+        parts.append("--global")
+    parts.extend(["--opencode-runtime", requested])
+    return " ".join(parts)
+
+
+def select_scope_runtime(
+    flag_value,
+    registry: dict,
+    *,
+    existing_scope: bool,
+    detected=_UNDETECTED,
+    hint_command: "str | None" = None,
+) -> str:
+    """Resolve the effective runtime for a scope (rules in plan §3.3)."""
+    if detected is _UNDETECTED:
+        detected = detect_opencode_runtime()
+    explicit = _explicit_opencode_runtime(flag_value)
+    if existing_scope:
+        recorded = recorded_opencode_runtime(registry)
+        if explicit and explicit != recorded:
+            # The caller gates switching; return the requested runtime here.
+            return explicit
+        if flag_value in (None, "auto") and detected and detected != recorded:
+            command = hint_command or _suggest_migration_command(detected)
+            log_warn(
+                f"this scope is installed for OpenCode {recorded}, but "
+                f"{detected} was detected; to migrate run: {command}"
+            )
+        return recorded
+    if explicit:
+        if detected and explicit != detected:
+            log_warn(
+                f"--opencode-runtime {explicit} overrides detected "
+                f"OpenCode {detected}"
+            )
+        return explicit
+    return detected or "v1"
+
+
+def _entry_runtime_plugin_paths(entry: dict) -> "list[str]":
+    """Scope-relative ``plugin/...`` / ``petfish-plugins/...`` paths an entry owns."""
+    out: list[str] = []
+    for field in ("files", "plugins", "plugin_assets"):
+        for rel in (entry or {}).get(field) or []:
+            text = _plugin_target_of(rel) if field == "plugins" else rel
+            if isinstance(text, str) and text:
+                out.append(_opencode_global_rel(text))
+    return out
+
+
+def _entry_owns_runtime_plugin_paths(entry: dict) -> bool:
+    for text in _entry_runtime_plugin_paths(entry):
+        if text.startswith("plugin/") or text.startswith(V2_PLUGIN_DIR + "/"):
+            return True
+    return False
+
+
+def _runtime_plugin_owning_packs(registry: dict) -> "list[str]":
+    """Installed packs that own any path under ``plugin/``/``petfish-plugins/``."""
+    names: list[str] = []
+    for name, entry in ((registry or {}).get("packs") or {}).items():
+        if isinstance(entry, dict) and _entry_owns_runtime_plugin_paths(entry):
+            names.append(name)
+    return sorted(names)
+
+
+def _runtime_switch_findings(
+    registry: dict,
+    requested: str,
+    pack_names: "list[str]",
+    *,
+    is_upgrade: bool,
+    offline: bool,
+    skill_filter,
+    use_global: bool = False,
+) -> "list[str]":
+    """Blocking findings for a requested runtime switch (empty = allowed)."""
+    recorded = recorded_opencode_runtime(registry)
+    owning = _runtime_plugin_owning_packs(registry)
+    command = _suggest_migration_command(requested, use_global)
+    covered = {_canonical_pack_key(name) for name in pack_names}
+    omitted = [name for name in owning if _canonical_pack_key(name) not in covered]
+    switching_ok = is_upgrade and not offline and not skill_filter and not omitted
+    if switching_ok:
+        return []
+    display = omitted
+    if not is_upgrade and not display:
+        display = list(owning)
+    omitted_text = ", ".join(display)
+    packs_note = f" (plugin-owning packs: {omitted_text})" if omitted_text else ""
+    base = (
+        f"refusing to switch OpenCode runtime {recorded} -> {requested}: "
+        "a runtime switch is a scope-wide migration that must cover every "
+        f"plugin-owning pack{packs_note}"
+    )
+    reasons: list[str] = []
+    if not is_upgrade:
+        reasons.append("run --upgrade to migrate")
+    if offline:
+        reasons.append("--offline cannot fetch the requested runtime files")
+    if skill_filter:
+        reasons.append("a --skill filtered run cannot migrate the scope")
+    if omitted:
+        reasons.append(f"the pack set omits plugin-owning pack(s): {omitted_text}")
+    detail = f" ({'; '.join(reasons)})" if reasons else ""
+    return [f"{base}{detail}. Run '{command}' to migrate all packs together"]
+
+
+def _runtime_journal_path(scope_root: Path) -> Path:
+    return Path(scope_root) / RUNTIME_MIGRATION_FILENAME
+
+
+def read_runtime_migration_journal(scope_root: Path) -> "dict | None":
+    """Read the durable migration journal, or ``None`` when absent."""
+    path = _runtime_journal_path(scope_root)
+    if not path.is_file():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, OSError):
+        return {"phase": "unreadable"}
+    return data if isinstance(data, dict) else {"phase": "unreadable"}
+
+
+def _write_runtime_journal(scope_root: Path, journal: dict) -> None:
+    _atomic_write_json(_runtime_journal_path(scope_root), journal)
+
+
+def _clear_runtime_journal(scope_root: Path, global_dirs: "list[Path] | None") -> None:
+    path = _runtime_journal_path(scope_root)
+    if path.is_file():
+        _remove_path(path, scope_root=Path(scope_root), global_dirs=global_dirs or [])
+
+
+def _runtime_config_findings(config_path: Path) -> "list[str]":
+    """Require ``opencode.json`` to be strict JSON with plugin keys as lists."""
+    config_path = Path(config_path)
+    finding = _strict_json_object_finding(config_path, config_path.name)
+    if finding:
+        return finding
+    if not config_path.is_file():
+        return []
+    try:
+        data = json.loads(config_path.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, OSError):
+        return []
+    findings: list[str] = []
+    if isinstance(data, dict):
+        for key in ("plugin", "plugins"):
+            if key in data and not isinstance(data.get(key), list):
+                findings.append(
+                    f"{config_path.name}: {key!r} must be a JSON list, found "
+                    f"{type(data.get(key)).__name__}"
+                )
+    return findings
 
 
 def find_registry_path(target: Path, plat_dirs: dict) -> Path:
@@ -1833,9 +2088,15 @@ _FISH_TRAIL_HOOKS = {
 
 
 def _plugin_target_of(item) -> str:
-    """The target path of a plugin registration entry (string or tuple)."""
+    """The target path of a plugin registration entry (string, tuple or dict)."""
     if isinstance(item, list) and item:
         return str(item[0])
+    if isinstance(item, dict):
+        for key in ("package", "path", "source"):
+            value = item.get(key)
+            if isinstance(value, str) and value:
+                return value
+        return ""
     return str(item)
 
 
@@ -2767,6 +3028,9 @@ class CollisionContext:
         self.plugins_added: list = []
         self.hooks_added: list = []
         self.shipped_plugin_targets: set[str] = set()
+        # v2 migration: user-carried options keyed by plugin base name, overriding
+        # the manifest default ("options carry-forward", plan §3.4).
+        self.runtime_plugin_options: dict[str, dict] = {}
         # D31/D50 exact config journal: JSON Pointer -> SHA-256 of the written
         # leaf value (lists are leaves; a changed value is never removed).
         self.config_keys_added: dict[str, str] = {}
@@ -3860,6 +4124,12 @@ TOPIC_PLUGIN_FILES = {
     "topic-context-filter.ts",
 }
 
+# v2 equivalents (directory names) for the fish-trail-only context plugins.
+V2_TOPIC_PLUGIN_NAMES = {
+    "system-prompt-context-inject",
+    "topic-context-filter",
+}
+
 
 _PLUGIN_TEST_SUFFIXES = (".test.ts", ".test.mjs", ".test.js", ".spec.ts")
 
@@ -3878,6 +4148,178 @@ def _entrypoint_imports_lib(src_file: Path) -> bool:
     except OSError:
         return False
     return _LIB_IMPORT_RE.search(text) is not None
+
+
+# v2 adapters live in ``<dir>/index.ts`` and import shared logic from
+# ``../../lib/<module>`` (plan §3.1), i.e. one level deeper than v1.
+_LIB_IMPORT_V2_RE = re.compile(
+    r"""(?:from\s*["']\.\./\.\./lib/|import\s*(?:\(\s*)?["']\.\./\.\./lib/)"""
+)
+
+
+def _entrypoint_imports_lib_v2(src_file: Path) -> bool:
+    """True when *src_file* contains a relative ``../../lib/`` module specifier."""
+    try:
+        text = Path(src_file).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False
+    return _LIB_IMPORT_V2_RE.search(text) is not None
+
+
+def _v2_plugin_root(scope_root: Path, use_global: bool) -> Path:
+    """The v2 plugin install root for a scope (never the v1 ``plugin/`` dir)."""
+    scope_root = Path(scope_root)
+    if use_global:
+        return scope_root / V2_PLUGIN_DIR
+    return scope_root / ".opencode" / V2_PLUGIN_DIR
+
+
+def _v2_package_for(plugin_root: Path, name: str, use_global: bool) -> str:
+    """The ``"plugins"`` entry package value for one v2 plugin directory.
+
+    Probe C0 (WSL v2.5.1) verified that a project-scope relative package
+    ``./.opencode/petfish-plugins/v2/<name>`` resolves; the global form is an
+    absolute POSIX-style directory path.
+    """
+    if use_global:
+        return (Path(plugin_root) / "v2" / name).resolve().as_posix()
+    return f"./.opencode/{V2_PLUGIN_DIR}/v2/{name}"
+
+
+def _manifest_plugin_names(manifest: dict | None) -> "list[str]":
+    """Unique, order-preserving ``plugins_v2`` names."""
+    names: list[str] = []
+    for name in (manifest or {}).get("plugins_v2") or []:
+        if isinstance(name, str) and name and name not in names:
+            names.append(name)
+    return names
+
+
+def _manifest_v1_plugin_options(manifest: dict | None) -> "dict[str, dict]":
+    """Map v1 plugin base name -> its default ``options`` (single source)."""
+    options: dict[str, dict] = {}
+    for entry in (manifest or {}).get("plugins") or []:
+        try:
+            source_rel, target_rel, entry_options = _normalize_plugin_entry(entry)
+        except ValueError:
+            continue
+        if entry_options is None:
+            continue
+        for base in (Path(source_rel).stem, Path(target_rel).stem):
+            options.setdefault(base, dict(entry_options))
+    return options
+
+
+def _foreign_manifest_plugins_v2(
+    src_plugin_dir: Path, pack_name: str
+) -> "set[str] | None":
+    """``plugins_v2`` names owned by other packs in the same source tree."""
+    src_plugin_dir = Path(src_plugin_dir)
+    tree_root = src_plugin_dir.parent.parent
+    names: "set[str]" = set()
+    found = False
+    for subdir in ("core", "optional"):
+        base = tree_root / "packs" / subdir
+        if not base.is_dir():
+            continue
+        for child in sorted(base.iterdir()):
+            manifest_file = child / "pack-manifest.json"
+            if not manifest_file.is_file():
+                continue
+            try:
+                data = json.loads(manifest_file.read_text(encoding="utf-8"))
+            except (json.JSONDecodeError, OSError):
+                continue
+            if not isinstance(data, dict):
+                continue
+            found = True
+            if data.get("name") == pack_name or child.name == pack_name:
+                continue
+            names.update(_manifest_plugin_names(data))
+    return names if found else None
+
+
+def _legacy_entrypoints_v2(
+    src_plugin_dir: Path, pack_name: str, manifest: dict | None
+) -> "list[Path]":
+    """The ``lib/plugin/v2/*/index.ts`` entrypoints the legacy v2 channel ships.
+
+    Mirrors :func:`_legacy_entrypoints`: a pack's own ``plugins_v2`` names are
+    excluded (they ship through the manifest channel), as are names another pack
+    declares. When no manifests can be read, only the canonical
+    ``system-prompt-rules`` adapter ships.
+    """
+    src_plugin_dir = Path(src_plugin_dir)
+    v2_root = src_plugin_dir / "v2"
+    if not v2_root.is_dir():
+        return []
+    manifest_owned = set(_manifest_plugin_names(manifest))
+    foreign_owned: "set[str] | None" = (
+        set()
+        if manifest_owned
+        else _foreign_manifest_plugins_v2(src_plugin_dir, pack_name)
+    )
+    out: list[Path] = []
+    for child in sorted(v2_root.iterdir()):
+        if not child.is_dir():
+            continue
+        index = child / "index.ts"
+        if not index.is_file():
+            continue
+        name = child.name
+        if name in manifest_owned:
+            continue
+        # Context plugins belong to fish-trail only (mirrors the v1 channel).
+        if name in V2_TOPIC_PLUGIN_NAMES and pack_name != "fish-trail":
+            continue
+        if foreign_owned is None or not foreign_owned:
+            if name != "system-prompt-rules":
+                continue
+        elif name in foreign_owned:
+            continue
+        out.append(index)
+    return out
+
+
+def _pack_v2_plugin_specs(
+    pack_dir: Path,
+    manifest: dict | None,
+    src_plugin_dir: "Path | None",
+    pack_name: str,
+    runtime_options: "dict[str, dict] | None" = None,
+) -> "list[tuple[str, dict]]":
+    """``(name, options)`` for every v2 plugin a pack installs (manifest + L1)."""
+    runtime_options = runtime_options or {}
+    v1_defaults = _manifest_v1_plugin_options(manifest)
+    specs: list[tuple[str, dict]] = []
+
+    def add(name: str, fallback: dict) -> None:
+        if any(existing == name for existing, _ in specs):
+            return
+        chosen = runtime_options.get(name)
+        specs.append((name, dict(chosen if chosen is not None else fallback)))
+
+    for name in _manifest_plugin_names(manifest):
+        add(name, v1_defaults.get(name, {}))
+    if src_plugin_dir is not None and pack_name in L1_PACK_MAP:
+        for src in _legacy_entrypoints_v2(Path(src_plugin_dir), pack_name, manifest):
+            add(src.parent.name, V2_L1_PLUGIN_OPTIONS.get(src.parent.name, {}))
+    return specs
+
+
+def _v2_registration_entries(
+    specs: "list[tuple[str, dict]]", plugin_root: Path, use_global: bool
+) -> "list[dict]":
+    """Build ``{"package", "options"}`` entries for opencode.json ``"plugins"``."""
+    entries: list[dict] = []
+    for name, options in specs:
+        entries.append(
+            {
+                "package": _v2_package_for(plugin_root, name, use_global),
+                "options": dict(options or {}),
+            }
+        )
+    return entries
 
 
 def _is_plugin_test_file(name: str) -> bool:
@@ -4076,6 +4518,75 @@ def register_plugins_in_config(
     return appended
 
 
+def register_plugins_v2_in_config(
+    config_file: Path,
+    plugin_entries: "list[dict]",
+    ctx: "CollisionContext | None" = None,
+    target_root: Path | None = None,
+) -> list:
+    """Append v2 ``{"package", "options"}`` entries to opencode.json ``plugins``.
+
+    Every v2 plugin is registered, including option-less ones (``"options": {}``),
+    because ``petfish-plugins/`` is not an auto-discovery root. Dedup is by the
+    package value so a reinstall never duplicates a registration. Returns the
+    entries actually appended and records them in ``ctx.plugins_added``.
+    """
+    if not config_file.is_file():
+        config_file.parent.mkdir(parents=True, exist_ok=True)
+        _write_config(config_file, {"plugins": []}, ctx)
+
+    with open(config_file, "r", encoding="utf-8") as f:
+        data = json.load(f)
+
+    if not isinstance(data, dict):
+        log_error(f"{config_file.name}: not a JSON object; plugins not registered")
+        return []
+
+    if "plugins" not in data:
+        data["plugins"] = []
+    elif not isinstance(data["plugins"], list):
+        # G1: never coerce a user value; pre-flight blocks this case.
+        log_error(
+            f"{config_file.name}: 'plugins' must be a JSON list; left untouched"
+        )
+        return []
+
+    existing_keys = {
+        _plugin_claim_key(_plugin_target_of(item))
+        for item in data["plugins"]
+        if _plugin_target_of(item)
+    }
+    appended: list = []
+    for entry in plugin_entries:
+        if not isinstance(entry, dict):
+            continue
+        package = entry.get("package")
+        if not isinstance(package, str) or not package:
+            continue
+        if target_root is not None:
+            probe = Path(package)
+            if not probe.is_absolute():
+                probe = Path(target_root) / _norm_rel(package)
+            if not probe.is_dir():
+                log_warn(f"{package}: v2 plugin directory missing; not registered")
+                continue
+        key = _plugin_claim_key(package)
+        if key in existing_keys:
+            continue
+        item = {"package": package, "options": entry.get("options") or {}}
+        data["plugins"].append(item)
+        existing_keys.add(key)
+        appended.append(item)
+
+    if appended:
+        _write_config(config_file, data, ctx)
+        log_success("opencode.json (v2 plugins registered)")
+        if ctx is not None:
+            ctx.plugins_added.extend(appended)
+
+    return appended
+
+
 def remove_plugins_from_config(
     config_file: Path, plugin_targets: "list[str]", claimed_targets=None
 ):
@@ -4097,18 +4608,28 @@ def remove_plugins_from_config(
     if not isinstance(data, dict):
         return
     plugins = data.get("plugin")
-    if not isinstance(plugins, list):
-        return
+    changed = False
+    if isinstance(plugins, list):
+        def _entry_key(item) -> str:
+            return _plugin_claim_key(_plugin_target_of(item)) if _plugin_target_of(item) else ""
 
-    def _entry_key(item) -> str:
-        target = item[0] if isinstance(item, list) and item else item
-        return _plugin_claim_key(target) if target else ""
-
-    kept = [e for e in plugins if _entry_key(e) not in target_keys]
-    if len(kept) != len(plugins):
-        data["plugin"] = kept
+        kept = [e for e in plugins if _entry_key(e) not in target_keys]
+        if len(kept) != len(plugins):
+            data["plugin"] = kept
+            changed = True
+    # v2: `plugins` holds {"package", "options"} dicts.
+    plugins_v2 = data.get("plugins")
+    if isinstance(plugins_v2, list):
+        kept_v2 = [
+            e for e in plugins_v2
+            if _plugin_claim_key(_plugin_target_of(e)) not in target_keys
+        ]
+        if len(kept_v2) != len(plugins_v2):
+            data["plugins"] = kept_v2
+            changed = True
+    if changed:
         _write_config(config_file, data, _legacy_ctx(config_file.parent))
-        log_success(f"opencode.json ({len(plugins) - len(kept)} plugins de-registered)")
+        log_success("opencode.json (plugins de-registered)")
 
 
 def _remove_plugin_targets_from_config(
@@ -4132,22 +4653,35 @@ def _remove_plugin_targets_from_config(
         log_warn(f"{config_file.name}: not a JSON object; left untouched")
         return 0
     plugins = data.get("plugin")
-    if not isinstance(plugins, list):
-        return 0
     kept = [
         e
-        for e in plugins
+        for e in (plugins if isinstance(plugins, list) else [])
         if not (
             (isinstance(e, str) and e in targets)
             or (isinstance(e, list) and e and e[0] in targets)
         )
     ]
-    if len(kept) == len(plugins):
+    removed = 0
+    if isinstance(plugins, list) and len(kept) != len(plugins):
+        data["plugin"] = kept
+        removed += len(plugins) - len(kept)
+    # v2: `plugins` holds {"package", "options"} dicts; match on the package.
+    plugins_v2 = data.get("plugins")
+    if isinstance(plugins_v2, list):
+        target_keys = {_plugin_claim_key(t) for t in targets}
+        kept_v2 = [
+            e
+            for e in plugins_v2
+            if _plugin_claim_key(_plugin_target_of(e)) not in target_keys
+        ]
+        if len(kept_v2) != len(plugins_v2):
+            data["plugins"] = kept_v2
+            removed += len(plugins_v2) - len(kept_v2)
+    if not removed:
         return 0
-    data["plugin"] = kept
     _write_config(config_file, data, ctx)
     log_success(f"{config_file.name} (removed stale plugin registrations)")
-    return len(plugins) - len(kept)
+    return removed
 
 
 def _matched_plugin_entries(config_file: Path, targets) -> list:
@@ -4161,16 +4695,25 @@ def _matched_plugin_entries(config_file: Path, targets) -> list:
     except (json.JSONDecodeError, OSError):
         return []
     plugins = data.get("plugin") if isinstance(data, dict) else None
-    if not isinstance(plugins, list):
-        return []
-    return [
-        entry
-        for entry in plugins
-        if (
-            (isinstance(entry, str) and entry in target_set)
-            or (isinstance(entry, list) and entry and entry[0] in target_set)
+    matched: list = []
+    if isinstance(plugins, list):
+        matched.extend(
+            entry
+            for entry in plugins
+            if (
+                (isinstance(entry, str) and entry in target_set)
+                or (isinstance(entry, list) and entry and entry[0] in target_set)
+            )
         )
-    ]
+    plugins_v2 = data.get("plugins") if isinstance(data, dict) else None
+    if isinstance(plugins_v2, list):
+        keys = {_plugin_claim_key(t) for t in target_set}
+        matched.extend(
+            entry
+            for entry in plugins_v2
+            if _plugin_claim_key(_plugin_target_of(entry)) in keys
+        )
+    return matched
 
 
 def _reconcile_config_journal(
@@ -4213,6 +4756,7 @@ def merge_opencode_json(
     skills_dir: str = ".opencode/skills",
     ctx: "CollisionContext | None" = None,
     owned_servers: "set[str] | None" = None,
+    register_example_plugins: bool = True,
 ) -> "tuple[str, list[str]]":
     """Merge opencode.example.json into opencode.json (D1/D10).
 
@@ -4221,7 +4765,10 @@ def merge_opencode_json(
     that already exists but is not owned (not in ``owned_servers``) is left
     untouched with a warning unless ``--force`` overwrites and takes it. The
     ``plugin`` list is never replaced wholesale; plugin registration is owned
-    solely by ``register_plugins_in_config``.
+    solely by ``register_plugins_in_config``. In v2 scopes
+    ``register_example_plugins`` is False: example v1 tuples are never written
+    into either ``plugin`` or ``plugins`` (all v2 registrations come from
+    ``plugins_v2`` plus the v2 L1 channel).
 
     Returns ``(result, added_mcp_servers)`` where ``result`` is ``created`` or
     ``merged`` and ``added_mcp_servers`` lists the server names this write
@@ -4251,6 +4798,8 @@ def merge_opencode_json(
     def _register_example_plugins(config_file: Path) -> list:
         # D45: example-only plugin entries go through the idempotent registrar
         # (never a wholesale replacement), preserving [path, options] tuples.
+        if not register_example_plugins:
+            return []
         if not isinstance(src_plugin, list) or not src_plugin:
             return []
         entries: list = []
@@ -4856,17 +5405,26 @@ def _plan_pack_ops(
     ctx: "CollisionContext",
     source_root: Path | None = None,
     default_agent: str | None = None,
+    runtime: str = "v1",
 ) -> list[dict]:
     """D49: the only place that decides what a pack does.
 
     Returns ordered ops: ``{kind, phase, source, dest, rel, required, content,
     payload, name}``. Kinds: ``tree``, ``file``, ``config``,
     ``register_plugins``, ``hooks_settings``, ``instructions_section``.
+
+    ``runtime`` selects the plugin layout: ``"v1"`` (default, byte-identical to
+    the historical behaviour) or ``"v2"`` (``petfish-plugins/v2/<name>/index.ts``
+    plus a ``"plugins"`` config array; nothing under ``plugin/``).
     """
     source_root = Path(source_root or SCRIPT_ROOT)
     target = Path(target)
     pack_dir = Path(pack_dir)
     pack_oc = pack_dir / ".opencode"
+    runtime = runtime if runtime in VALID_OPENCODE_RUNTIMES else "v1"
+    src_plugin = (
+        _resolve_src_plugin_dir(source_root) if plat_name == "opencode" else None
+    )
     ops: list[dict] = []
 
     def add(kind, phase, *, source=None, dest=None, rel=None, required=False,
@@ -4958,26 +5516,42 @@ def _plan_pack_ops(
                         add("file", 2, source=rule, dest=dest, rel=ctx.rel(dest))
         src_plugin = _resolve_src_plugin_dir(source_root)
         if src_plugin is not None:
-            plugin_root = (
-                Path(ctx.scope_root) / "plugin"
-                if use_global
-                else target / ".opencode" / "plugin"
-            )
-            entrypoints = _legacy_entrypoints(src_plugin, pack_name, manifest)
-            for src in entrypoints:
-                dest = plugin_root / src.name
-                add("file", 2, source=src, dest=dest, rel=ctx.rel(dest))
-            if any(_entrypoint_imports_lib(src) for src in entrypoints):
-                src_lib = src_plugin / "lib"
-                for src in _iter_plugin_asset_files(src_lib, exclude_v2=True):
-                    rel_in = src.relative_to(src_lib)
-                    dest = plugin_root / "lib" / rel_in
-                    add("file", 2, source=src, dest=dest, rel=ctx.rel(dest),
-                        required=True)
+            if runtime == "v2":
+                v2_root = _v2_plugin_root(Path(ctx.scope_root), use_global)
+                entrypoints = _legacy_entrypoints_v2(src_plugin, pack_name, manifest)
+                for src in entrypoints:
+                    name = src.parent.name
+                    dest = v2_root / "v2" / name / "index.ts"
+                    add("file", 2, source=src, dest=dest, rel=ctx.rel(dest))
+                if any(_entrypoint_imports_lib_v2(src) for src in entrypoints):
+                    src_lib = src_plugin / "lib"
+                    for src in _iter_plugin_asset_files(src_lib, exclude_v2=True):
+                        rel_in = src.relative_to(src_lib)
+                        dest = v2_root / "lib" / rel_in
+                        add("file", 2, source=src, dest=dest, rel=ctx.rel(dest),
+                            required=True)
+            else:
+                plugin_root = (
+                    Path(ctx.scope_root) / "plugin"
+                    if use_global
+                    else target / ".opencode" / "plugin"
+                )
+                entrypoints = _legacy_entrypoints(src_plugin, pack_name, manifest)
+                for src in entrypoints:
+                    dest = plugin_root / src.name
+                    add("file", 2, source=src, dest=dest, rel=ctx.rel(dest))
+                if any(_entrypoint_imports_lib(src) for src in entrypoints):
+                    src_lib = src_plugin / "lib"
+                    for src in _iter_plugin_asset_files(src_lib, exclude_v2=True):
+                        rel_in = src.relative_to(src_lib)
+                        dest = plugin_root / "lib" / rel_in
+                        add("file", 2, source=src, dest=dest, rel=ctx.rel(dest),
+                            required=True)
 
     # Phase 3: MCP server directories plus manifest plugins and their sibling lib
     # trees. Global scope deploys manifest plugins + lib here and its MCP dirs +
-    # config in Phase 5 (D55).
+    # config in Phase 5 (D55). In v2 mode the manifest ``plugins_v2`` channel is
+    # used instead of the v1 ``plugins`` channel (nothing under ``plugin/``).
     if plat_name == "opencode":
         if not use_global:
             src_mcp = pack_oc / "mcp"
@@ -4988,33 +5562,48 @@ def _plan_pack_ops(
                     dest = target / ".opencode" / "mcp" / mcp_dir.name
                     add("tree", 3, source=mcp_dir, dest=dest, rel=ctx.rel(dest),
                         required=True)
-        # Manifest plugins + their sibling lib trees
-        seen_libs: set[tuple[str, str]] = set()
-        for entry in manifest.get("plugins") or []:
-            try:
-                source_rel, target_rel, _options = _normalize_plugin_entry(entry)
-            except ValueError:
-                note(f"invalid plugin entry: {entry!r}")
-                continue
-            src = pack_dir / source_rel
-            if use_global:
-                # Same relative plugin/lib layout as the workspace: the shipped
-                # plugins import "./lib/<name>", so lib sits beside the plugin.
-                dest = Path(ctx.scope_root) / _opencode_global_rel(target_rel)
-            else:
-                dest = target / target_rel
-            add("file", 3, source=src, dest=dest, rel=ctx.rel(dest))
-            src_lib = src.parent / "lib"
-            if src_lib.is_dir():
-                dst_lib = dest.parent / "lib"
-                key = (str(src_lib.resolve()), str(dst_lib.resolve()))
-                if key not in seen_libs:
-                    seen_libs.add(key)
-                    for asset in _iter_plugin_asset_files(src_lib):
-                        rel_in = asset.relative_to(src_lib)
-                        asset_dest = dst_lib / rel_in
-                        add("file", 3, source=asset, dest=asset_dest,
-                            rel=ctx.rel(asset_dest), required=True)
+        if runtime == "v2":
+            v2_root = _v2_plugin_root(Path(ctx.scope_root), use_global)
+            v2_names = _manifest_plugin_names(manifest)
+            for name in v2_names:
+                src = pack_oc / "plugin" / "v2" / name / "index.ts"
+                dest = v2_root / "v2" / name / "index.ts"
+                add("file", 3, source=src, dest=dest, rel=ctx.rel(dest))
+            src_lib = pack_oc / "plugin" / "lib"
+            if v2_names and src_lib.is_dir():
+                for asset in _iter_plugin_asset_files(src_lib):
+                    rel_in = asset.relative_to(src_lib)
+                    dest = v2_root / "lib" / rel_in
+                    add("file", 3, source=asset, dest=dest,
+                        rel=ctx.rel(dest), required=True)
+        else:
+            # Manifest plugins + their sibling lib trees
+            seen_libs: set[tuple[str, str]] = set()
+            for entry in manifest.get("plugins") or []:
+                try:
+                    source_rel, target_rel, _options = _normalize_plugin_entry(entry)
+                except ValueError:
+                    note(f"invalid plugin entry: {entry!r}")
+                    continue
+                src = pack_dir / source_rel
+                if use_global:
+                    # Same relative plugin/lib layout as the workspace: the shipped
+                    # plugins import "./lib/<name>", so lib sits beside the plugin.
+                    dest = Path(ctx.scope_root) / _opencode_global_rel(target_rel)
+                else:
+                    dest = target / target_rel
+                add("file", 3, source=src, dest=dest, rel=ctx.rel(dest))
+                src_lib = src.parent / "lib"
+                if src_lib.is_dir():
+                    dst_lib = dest.parent / "lib"
+                    key = (str(src_lib.resolve()), str(dst_lib.resolve()))
+                    if key not in seen_libs:
+                        seen_libs.add(key)
+                        for asset in _iter_plugin_asset_files(src_lib):
+                            rel_in = asset.relative_to(src_lib)
+                            asset_dest = dst_lib / rel_in
+                            add("file", 3, source=asset, dest=asset_dest,
+                                rel=ctx.rel(asset_dest), required=True)
 
     # Phase 3.5: Claude hook files + settings
     if plat_name == "claude" and not use_global:
@@ -5060,6 +5649,15 @@ def _plan_pack_ops(
         example_data = parsed_example
         example_plugins = example_data.get("plugin") or []
 
+    v2_specs = (
+        _pack_v2_plugin_specs(
+            pack_dir, manifest, src_plugin, pack_name,
+            getattr(ctx, "runtime_plugin_options", {}) or {},
+        )
+        if (plat_name == "opencode" and runtime == "v2")
+        else []
+    )
+
     if plat_name == "opencode" and use_global:
         scope_root = Path(ctx.scope_root)
         global_config = scope_root / "opencode.json"
@@ -5083,19 +5681,31 @@ def _plan_pack_ops(
         if mcp_defs:
             add("config", 5, dest=global_config, rel=ctx.rel(global_config),
                 payload={"global": True, "global_mcp": mcp_defs,
-                         "owned_servers": set(ctx.mcp_servers_owned_scope)})
-        # D53: register only plugins that need options, always with a leading "./".
-        tuples: list = []
-        for entry in _collect_plugin_entries(example_plugins, manifest, pack_name):
-            plugin_target = entry[0] if isinstance(entry, list) else entry
-            shipped = "./" + _opencode_global_rel(plugin_target)
-            ctx.shipped_plugin_targets.add(shipped)
-            if isinstance(entry, list) and len(entry) >= 2 and isinstance(entry[1], dict):
-                tuples.append([shipped, entry[1]])
-        if tuples:
-            add("register_plugins", 5, dest=global_config,
-                rel=ctx.rel(global_config),
-                payload={"entries": tuples, "target_root": scope_root})
+                         "owned_servers": set(ctx.mcp_servers_owned_scope),
+                         "skip_example_plugins": runtime == "v2"})
+        if runtime == "v2":
+            v2_root = _v2_plugin_root(scope_root, use_global)
+            v2_entries = _v2_registration_entries(v2_specs, v2_root, use_global)
+            for item in v2_entries:
+                ctx.shipped_plugin_targets.add(item["package"])
+            if v2_entries:
+                add("register_plugins", 5, dest=global_config,
+                    rel=ctx.rel(global_config),
+                    payload={"key": "plugins", "entries": v2_entries,
+                             "target_root": scope_root, "runtime": "v2"})
+        else:
+            # D53: register only plugins that need options, always with a leading "./".
+            tuples: list = []
+            for entry in _collect_plugin_entries(example_plugins, manifest, pack_name):
+                plugin_target = entry[0] if isinstance(entry, list) else entry
+                shipped = "./" + _opencode_global_rel(plugin_target)
+                ctx.shipped_plugin_targets.add(shipped)
+                if isinstance(entry, list) and len(entry) >= 2 and isinstance(entry[1], dict):
+                    tuples.append([shipped, entry[1]])
+            if tuples:
+                add("register_plugins", 5, dest=global_config,
+                    rel=ctx.rel(global_config),
+                    payload={"entries": tuples, "target_root": scope_root})
         if default_agent is not None:
             add("set_default_agent", 5, dest=global_config,
                 rel=ctx.rel(global_config),
@@ -5110,15 +5720,27 @@ def _plan_pack_ops(
             add("config", 5, source=example, dest=dst_config,
                 rel=ctx.rel(dst_config) if dst_config else None,
                 payload={"skills_dir": skills_dir_str,
-                         "owned_servers": prior_owned})
-        entries = _collect_plugin_entries(example_plugins, manifest, pack_name)
-        for entry in entries:
-            plugin_target = entry[0] if isinstance(entry, list) else entry
-            ctx.shipped_plugin_targets.add(_norm_rel(plugin_target))
-        if entries and dst_config is not None:
-            add("register_plugins", 5, dest=dst_config,
-                rel=ctx.rel(dst_config),
-                payload={"entries": entries, "target_root": target})
+                         "owned_servers": prior_owned,
+                         "skip_example_plugins": runtime == "v2"})
+        if runtime == "v2":
+            v2_root = _v2_plugin_root(Path(ctx.scope_root), use_global)
+            v2_entries = _v2_registration_entries(v2_specs, v2_root, use_global)
+            for item in v2_entries:
+                ctx.shipped_plugin_targets.add(item["package"])
+            if v2_entries and dst_config is not None:
+                add("register_plugins", 5, dest=dst_config,
+                    rel=ctx.rel(dst_config),
+                    payload={"key": "plugins", "entries": v2_entries,
+                             "target_root": target, "runtime": "v2"})
+        else:
+            entries = _collect_plugin_entries(example_plugins, manifest, pack_name)
+            for entry in entries:
+                plugin_target = entry[0] if isinstance(entry, list) else entry
+                ctx.shipped_plugin_targets.add(_norm_rel(plugin_target))
+            if entries and dst_config is not None:
+                add("register_plugins", 5, dest=dst_config,
+                    rel=ctx.rel(dst_config),
+                    payload={"entries": entries, "target_root": target})
         if default_agent is not None and dst_config is not None:
             add("set_default_agent", 5, dest=dst_config,
                 rel=ctx.rel(dst_config), payload={"name": default_agent})
@@ -5263,8 +5885,10 @@ def _preflight_pack_plan(
                 findings.extend(
                     _strict_json_object_finding(dest, Path(dest).name)
                 )
-                # G1: never coerce an existing `plugin` value to a list.
+                # G1: never coerce an existing plugin key to a list. Both the v1
+                # `plugin` and v2 `plugins` keys must be absent-or-list.
                 findings.extend(_config_key_shape_finding(dest, "plugin", list))
+                findings.extend(_config_key_shape_finding(dest, "plugins", list))
                 pf_find = _symlink_finding(
                     Path(dest), _raw_rel_for_check(rel), scope_root, global_dirs,
                     op.get("required", False), ctx.force,
@@ -5326,12 +5950,20 @@ def _execute_pack_plan(
     skill_filter: list[str] | None,
     force: bool,
     executed: list | None = None,
+    kinds: "set[str] | None" = None,
 ) -> bool:
-    """D49: execute the plan in phase order; append (kind, dest) when executed."""
+    """D49: execute the plan in phase order; append (kind, dest) when executed.
+
+    ``kinds`` (optional) limits execution to a subset of op kinds; the migration
+    transaction uses it to perform the file-writing phase and the config-writing
+    phase separately.
+    """
     if executed is None:
         executed = []
     for op in sorted(plan, key=lambda item: item["phase"]):
         kind = op["kind"]
+        if kinds is not None and kind not in kinds:
+            continue
         op_src = _as_path(op.get("source"))
         op_dest = _as_path(op.get("dest"))
         rel = op.get("rel") or ""
@@ -5386,6 +6018,7 @@ def _execute_pack_plan(
                     op_src, op_dest, force,
                     payload.get("skills_dir", ".opencode/skills"),
                     ctx=ctx, owned_servers=payload.get("owned_servers") or set(),
+                    register_example_plugins=not payload.get("skip_example_plugins"),
                 )
                 ctx.mcp_servers_added.update(added)
             else:
@@ -5393,10 +6026,16 @@ def _execute_pack_plan(
         elif kind == "register_plugins":
             if op_dest is None:
                 continue
-            register_plugins_in_config(
-                op_dest, payload.get("entries") or [], ctx=ctx,
-                target_root=payload.get("target_root"),
-            )
+            if payload.get("key") == "plugins":
+                register_plugins_v2_in_config(
+                    op_dest, payload.get("entries") or [], ctx=ctx,
+                    target_root=payload.get("target_root"),
+                )
+            else:
+                register_plugins_in_config(
+                    op_dest, payload.get("entries") or [], ctx=ctx,
+                    target_root=payload.get("target_root"),
+                )
         elif kind == "set_default_agent":
             if op_dest is None:
                 continue
@@ -5439,8 +6078,15 @@ def install_single_pack(
     upgrade: bool = False,
     explicit_upgrade: bool = False,
     default_agent: str | None = None,
+    runtime: str | None = None,
 ) -> bool:
-    """Install a single pack. Returns True on success."""
+    """Install a single pack. Returns True on success.
+
+    ``runtime`` is the effective OpenCode runtime for this scope; when omitted it
+    follows the runtime recorded in the registry (default ``"v1"``).
+    """
+    if runtime not in VALID_OPENCODE_RUNTIMES:
+        runtime = recorded_opencode_runtime(registry)
     # Find pack directory (with market fallback)
     pack_dir = find_pack_dir_enhanced(pack_name, offline=offline, github_token=github_token)
     if pack_dir is None:
@@ -5573,6 +6219,7 @@ def install_single_pack(
         force=force,
         ctx=ctx,
         default_agent=default_agent,
+        runtime=runtime,
     )
     if skill_filter:
         pack_skill_names = {
@@ -5678,15 +6325,24 @@ def install_single_pack(
             installed_agents.append(op["name"])
             owned_agent_paths.append(rel)
     installed_plugins: list = []
-    for entry in manifest.get("plugins") or []:
-        try:
-            _source_rel, target_rel, _options = _normalize_plugin_entry(entry)
-        except ValueError:
-            continue
-        # G7: in global scope ctx.files holds plugin/<file> (not .opencode/plugin).
-        recorded_rel = _opencode_global_rel(target_rel) if use_global else _norm_rel(target_rel)
-        if recorded_rel in ctx.files:
-            installed_plugins.append(target_rel)
+    if runtime == "v2":
+        # v2 registry records the installed ``petfish-plugins/v2/<name>/index.ts``
+        # entrypoints (target-relative), never the v1 ``plugin/*.ts`` files.
+        for rel in sorted(ctx.files):
+            norm = _norm_rel(rel)
+            marker = f"/{V2_PLUGIN_DIR}/v2/"
+            if marker in f"/{norm}" and norm.endswith("/index.ts"):
+                installed_plugins.append(rel)
+    else:
+        for entry in manifest.get("plugins") or []:
+            try:
+                _source_rel, target_rel, _options = _normalize_plugin_entry(entry)
+            except ValueError:
+                continue
+            # G7: in global scope ctx.files holds plugin/<file> (not .opencode/plugin).
+            recorded_rel = _opencode_global_rel(target_rel) if use_global else _norm_rel(target_rel)
+            if recorded_rel in ctx.files:
+                installed_plugins.append(target_rel)
     owned_plugin_assets = [
         op["rel"]
         for op in plan
@@ -5705,7 +6361,7 @@ def install_single_pack(
     # current forever and never go stale.
 
     def _plugin_target(item) -> str:
-        return str(item[0] if isinstance(item, list) and item else item)
+        return _plugin_target_of(item)
 
     if explicit_upgrade and isinstance(existing, dict):
         other_claims, other_unknown = _scope_config_claims(
@@ -5762,7 +6418,7 @@ def install_single_pack(
             continue
         seen_plugins.add(tgt)
         dest = Path(tgt) if Path(tgt).is_absolute() else target / tgt
-        if dest.is_file() or tgt in ctx.shipped_plugin_targets:
+        if dest.is_file() or dest.is_dir() or tgt in ctx.shipped_plugin_targets:
             reconciled_plugins.append(item)
     ctx.plugins_added = reconciled_plugins
 
@@ -5842,6 +6498,15 @@ def install_single_pack(
         reg_preexisting = sorted(ctx.preexisting_identical)
 
     config_claims = _config_claims_for_pack(pack_dir, manifest, ctx.hooks_added)
+    if runtime == "v2":
+        # In v2 the plugin claim is the registered package value, not a v1 file.
+        config_claims["plugins"] = sorted(
+            {
+                _plugin_target_of(item)
+                for item in ctx.plugins_added
+                if _plugin_target_of(item)
+            }
+        )
     # W3: a pack that ships/uses a registration the installer already owns in this
     # scope becomes a co-owner, so the last claimant's uninstall removes it.
     scope_added_servers = _scope_added_server_names(
@@ -5904,6 +6569,7 @@ def install_single_pack(
             default_agent_set=ctx.default_agent_set,
             legacy_nested_moved=ctx.legacy_nested_moved,
         )
+        registry["opencode_runtime"] = runtime
         txn.commit()
     except Exception:
         _persist_incomplete_state(txn, ctx, pack_name, manifest)
@@ -5930,6 +6596,622 @@ def install_single_pack(
         )
 
     return True
+
+
+# ---------------------------------------------------------------------------
+# Scope-wide runtime migration transaction (plan §3.4)
+# ---------------------------------------------------------------------------
+FILE_OP_KINDS = {"tree", "file", "instructions_section"}
+CONFIG_OP_KINDS = {"config", "register_plugins", "set_default_agent", "hooks_settings"}
+
+
+def _seed_ctx_from_entry(ctx: "CollisionContext", entry: "dict | None") -> None:
+    """Seed a migration context's ownership/journal fields from an old entry."""
+    if not isinstance(entry, dict):
+        return
+    ctx.mcp_servers_added.update(entry.get("mcp_servers_added") or [])
+    ctx.mcp_servers_overwritten.update(entry.get("mcp_servers_overwritten") or [])
+    ctx.plugins_added.extend(entry.get("plugins_added") or [])
+    ctx.hooks_added.extend(entry.get("hooks_added") or [])
+    for item in entry.get("config_keys_added") or []:
+        if isinstance(item, dict) and isinstance(item.get("ptr"), str):
+            ctx.config_keys_added[item["ptr"]] = str(item.get("sha256") or "")
+        elif isinstance(item, str):
+            ctx.config_keys_added[item] = ""
+    ctx.config_containers_created.update(entry.get("config_containers_created") or [])
+    ctx.config_file_created = bool(entry.get("config_file_created"))
+    ctx.hooks_file_created = bool(entry.get("hooks_file_created"))
+    ctx.hooks_object_created = bool(entry.get("hooks_object_created"))
+    ctx.hooks_containers_created.update(entry.get("hooks_containers_created") or [])
+    ctx.preexisting_identical.update(entry.get("preexisting_identical") or [])
+    if "default_agent_previous" in entry:
+        ctx.default_agent_previous = entry.get("default_agent_previous")
+    existing_target = entry.get("default_agent_set")
+    ctx.default_agent_set = existing_target if isinstance(existing_target, str) else None
+    ctx.legacy_nested_moved.extend(entry.get("legacy_nested_moved") or [])
+
+
+def _old_plugin_options(entry: "dict | None") -> "dict[str, dict]":
+    """Carry user-edited plugin options forward from an existing registry entry."""
+    options: dict[str, dict] = {}
+    for item in (entry or {}).get("plugins_added") or []:
+        target = _plugin_target_of(item)
+        if not target:
+            continue
+        item_options = None
+        if isinstance(item, list) and len(item) >= 2 and isinstance(item[1], dict):
+            item_options = item[1]
+        elif isinstance(item, dict) and isinstance(item.get("options"), dict):
+            item_options = item["options"]
+        if item_options is None:
+            continue
+        name = Path(_opencode_global_rel(target)).stem
+        options.setdefault(name, dict(item_options))
+    return options
+
+
+def _config_plugin_options(config_path: Path) -> "dict[str, dict]":
+    """Plugin options currently present in the live opencode.json.
+
+    The registry's ``plugins_added`` only records the options the installer
+    wrote at install time; a user may edit a ``[".../<name>.ts", {...}]``
+    tuple in the config afterwards. Migration carries the config's current
+    options forward (keyed by plugin base name, like ``_old_plugin_options``).
+    """
+    options: dict[str, dict] = {}
+    config_path = Path(config_path)
+    if not config_path.is_file():
+        return options
+    try:
+        data = json.loads(config_path.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, OSError):
+        return options
+    if not isinstance(data, dict):
+        return options
+    for key in ("plugin", "plugins"):
+        items = data.get(key)
+        if not isinstance(items, list):
+            continue
+        for item in items:
+            target = _plugin_target_of(item)
+            if not target:
+                continue
+            item_options = None
+            if isinstance(item, list) and len(item) >= 2 and isinstance(item[1], dict):
+                item_options = item[1]
+            elif isinstance(item, dict) and isinstance(item.get("options"), dict):
+                item_options = item["options"]
+            if item_options is None:
+                continue
+            name = Path(_opencode_global_rel(target)).stem
+            if name:
+                options[name] = dict(item_options)
+    return options
+
+
+def _rel_files_under(root: Path) -> "set[str]":
+    root = Path(root)
+    if not root.is_dir():
+        return set()
+    return {
+        _norm_rel(p.relative_to(root))
+        for p in root.rglob("*")
+        if p.is_file()
+    }
+
+
+def _v2_index_rels(scope_root: Path, files) -> "list[str]":
+    rels: list[str] = []
+    for rel in sorted(files):
+        norm = _norm_rel(rel)
+        if f"/{V2_PLUGIN_DIR}/v2/" in f"/{norm}" and norm.endswith("/index.ts"):
+            rels.append(norm)
+    return rels
+
+
+def _v2_lib_rels(files) -> "list[str]":
+    return [
+        _norm_rel(rel)
+        for rel in sorted(files)
+        if f"/{V2_PLUGIN_DIR}/lib/" in f"/{_norm_rel(rel)}"
+    ]
+
+
+def _build_migrated_entry(
+    *,
+    old_entry: "dict | None",
+    manifest: dict,
+    ctx: "CollisionContext",
+    runtime: str,
+) -> dict:
+    """Registry entry for a pack after a scope runtime migration."""
+    old = dict(old_entry) if isinstance(old_entry, dict) else {}
+    entry = dict(old)
+    entry.setdefault("skills", [])
+    entry.setdefault("commands", [])
+    entry.setdefault("agents", [])
+    entry["version"] = manifest.get("version", old.get("version", "0.0.0"))
+    entry["files"] = sorted({_norm_rel(f) for f in ctx.files if f})
+    entry["plugins"] = _v2_index_rels(ctx.scope_root, ctx.files)
+    entry["plugin_assets"] = _v2_lib_rels(ctx.files)
+    entry["agent_paths"] = list(old.get("agent_paths") or [])
+    entry["mcp_servers_added"] = sorted(set(ctx.mcp_servers_added))
+    entry["mcp_servers_overwritten"] = sorted(set(ctx.mcp_servers_overwritten))
+    entry["plugins_added"] = list(ctx.plugins_added)
+    entry["hooks_added"] = list(ctx.hooks_added)
+    entry["config_claims"] = {
+        "mcp_servers": sorted(set(old.get("config_claims", {}).get("mcp_servers") or [])),
+        "plugins": sorted(
+            {_plugin_target_of(item) for item in ctx.plugins_added if _plugin_target_of(item)}
+        ),
+        "hooks": sorted(set(old.get("config_claims", {}).get("hooks") or [])),
+    }
+    entry["config_keys_added"] = _config_keys_registry(ctx.config_keys_added)
+    entry["config_containers_created"] = sorted(set(ctx.config_containers_created))
+    entry["config_file_created"] = bool(ctx.config_file_created)
+    entry["hooks_file_created"] = bool(ctx.hooks_file_created)
+    entry["hooks_object_created"] = bool(ctx.hooks_object_created)
+    entry["hooks_containers_created"] = sorted(set(ctx.hooks_containers_created))
+    entry["preexisting_identical"] = sorted(set(ctx.preexisting_identical))
+    entry["skill_count"] = old.get("skill_count", len(entry.get("skills") or []))
+    entry["command_count"] = old.get("command_count", len(entry.get("commands") or []))
+    entry["agent_count"] = old.get("agent_count", len(entry.get("agents") or []))
+    entry["plugin_count"] = manifest.get("plugin_count", len(entry["plugins"]))
+    entry["description"] = manifest.get("description", old.get("description", ""))
+    entry.pop("incomplete", None)
+    if old.get("installed_at"):
+        entry["installed_at"] = old["installed_at"]
+    if ctx.default_agent_previous is not None:
+        entry["default_agent_previous"] = ctx.default_agent_previous
+    if ctx.default_agent_set:
+        entry["default_agent_set"] = ctx.default_agent_set
+    if ctx.legacy_nested_moved:
+        entry["legacy_nested_moved"] = list(ctx.legacy_nested_moved)
+    else:
+        entry.pop("legacy_nested_moved", None)
+    return entry
+
+
+def _collect_old_runtime_files(builds, use_global: bool) -> "list[str]":
+    """Old-runtime files (registry-owned) that step 4 may remove."""
+    out: list[str] = []
+    seen: set[str] = set()
+    for _canonical, _pack_dir, _manifest, old_entry, _ctx, _plan in builds:
+        if not isinstance(old_entry, dict):
+            continue
+        protected = {
+            _norm_rel(_opencode_global_rel(p))
+            for p in (old_entry.get("preexisting_identical") or [])
+            if isinstance(p, str)
+        }
+        for field in ("files", "plugins", "plugin_assets"):
+            for rel in old_entry.get(field) or []:
+                text = _plugin_target_of(rel) if field == "plugins" else rel
+                if not isinstance(text, str) or not text:
+                    continue
+                norm = _norm_rel(_opencode_global_rel(text))
+                if not (
+                    norm.startswith("plugin/")
+                    or norm.startswith(V2_PLUGIN_DIR + "/")
+                ):
+                    continue
+                if norm in protected or norm.endswith(".bak"):
+                    continue
+                if norm in seen:
+                    continue
+                seen.add(norm)
+                out.append(_opencode_global_rel(text) if use_global else text)
+    return out
+
+
+def _collect_old_plugin_config_targets(builds) -> "list[str]":
+    """Plugin config target strings recorded in the old runtime entries."""
+    out: list[str] = []
+    seen: set[str] = set()
+    for _canonical, _pack_dir, _manifest, old_entry, _ctx, _plan in builds:
+        if not isinstance(old_entry, dict):
+            continue
+        for item in old_entry.get("plugins_added") or []:
+            target = _plugin_target_of(item)
+            if not isinstance(target, str) or not target:
+                continue
+            norm = _norm_rel(_opencode_global_rel(target))
+            if not (
+                norm.startswith("plugin/")
+                or norm.startswith(V2_PLUGIN_DIR + "/")
+            ):
+                continue
+            if norm in seen:
+                continue
+            seen.add(norm)
+            out.append(target)
+    return out
+
+
+def _remove_old_runtime_files(
+    old_files: "list[str]", scope_root: Path, global_dirs: "list[Path] | None"
+) -> int:
+    removed = 0
+    for rel in sorted(old_files, key=lambda r: (r.count("/"), r), reverse=True):
+        path = _resolve_registry_path(rel, scope_root)
+        if path.is_file() or path.is_symlink():
+            if _remove_path(path, scope_root=scope_root, global_dirs=global_dirs or []):
+                removed += 1
+            _prune_empty_dirs(path.parent, scope_root)
+    return removed
+
+
+def _warn_unowned_plugin_ts(
+    scope_root: Path, registry: dict, use_global: bool
+) -> None:
+    """One warning per unowned ``plugin/*.ts`` file left for v2 to load."""
+    plugin_root = (
+        Path(scope_root) / "plugin"
+        if use_global
+        else Path(scope_root) / ".opencode" / "plugin"
+    )
+    if not plugin_root.is_dir():
+        return
+    owned: set[str] = set()
+    for entry in (registry.get("packs") or {}).values():
+        if not isinstance(entry, dict):
+            continue
+        for text in (
+            _entry_runtime_plugin_paths(entry)
+        ):
+            if text.startswith("plugin/"):
+                owned.add(_norm_rel(text))
+    for ts in sorted(plugin_root.glob("*.ts")):
+        if not ts.is_file():
+            continue
+        rel = _norm_rel(_path_rel_to_target(ts, scope_root))
+        if rel in owned:
+            continue
+        log_warn(
+            f"{rel}: unowned v1 plugin left in place; OpenCode v2 will try to "
+            "load it — move or remove it before starting v2"
+        )
+
+
+def _newest_config_backup(config_path: Path) -> "str | None":
+    config_path = Path(config_path)
+    backups = sorted(config_path.parent.glob(config_path.name + ".*.bak"))
+    return str(backups[-1]) if backups else None
+
+
+def _ensure_config_backup(config_path: Path) -> "str | None":
+    """Write a fresh ``<name>.<stamp>.bak`` before mutating the config.
+
+    Used by the migration transaction so a journal left at ``files_written``
+    (e.g. a hard kill mid-step 3) can restore the pre-migration config on the
+    next run.
+    """
+    config_path = Path(config_path)
+    if not config_path.is_file():
+        return None
+    try:
+        data = json.loads(config_path.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, OSError):
+        return None
+    backup = config_path.with_name(f"{config_path.name}.{_utc_stamp()}.bak")
+    _atomic_write_json(backup, data)
+    _prune_old_backups(config_path, 3)
+    return str(backup)
+
+
+def _rollback_files_written(
+    journal: dict, scope_root: Path, global_dirs: "list[Path] | None"
+) -> None:
+    for rel in journal.get("written_files") or []:
+        path = _resolve_registry_path(rel, scope_root)
+        if path.is_file() or path.is_symlink():
+            _remove_path(path, scope_root=scope_root, global_dirs=global_dirs or [])
+            _prune_empty_dirs(path.parent, scope_root)
+
+
+def _restore_config_from_backup(config_path: Path, backup: "str | None") -> None:
+    if not backup:
+        return
+    backup_path = Path(backup)
+    if not backup_path.is_file():
+        return
+    try:
+        data = json.loads(backup_path.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, OSError):
+        return
+    _atomic_write_json(Path(config_path), data)
+
+
+def migrate_scope_runtime(
+    *,
+    to_runtime: str,
+    pack_names: "list[str]",
+    target: Path,
+    plat_dirs: dict,
+    reg_path: Path,
+    registry: dict,
+    platforms_data: dict | None,
+    use_global: bool,
+    force: bool = False,
+    offline: bool = False,
+    github_token: "str | None" = None,
+    default_agent: "str | None" = None,
+    failpoint: "str | None" = None,
+) -> int:
+    """Migrate a whole scope from its recorded runtime to *to_runtime*.
+
+    Steps (plan §3.4): (2) write new-runtime files + journal ``files_written``;
+    (3) update config + journal ``config_updated``; (4) remove old owned files;
+    (5) commit the registry and clear the journal. Failures before
+    ``config_updated`` roll back; failures after keep the journal for the next
+    invocation to finish. Returns a process exit code.
+    """
+    if to_runtime not in VALID_OPENCODE_RUNTIMES:
+        log_error(f"invalid target OpenCode runtime: {to_runtime}")
+        return 1
+    from_runtime = recorded_opencode_runtime(registry)
+    if from_runtime == to_runtime:
+        return 0
+    scope_root = Path(reg_path).parent if use_global else Path(target)
+    global_dirs = _configured_global_dirs(platforms_data)
+    if use_global:
+        config_path = scope_root / "opencode.json"
+    else:
+        config_rel = (plat_dirs or {}).get("config_file") or "opencode.json"
+        config_path = (
+            Path(config_rel) if Path(config_rel).is_absolute() else Path(target) / config_rel
+        )
+
+    # ---- Step 1: preflight (zero writes) ----
+    findings: list[str] = _runtime_config_findings(config_path)
+    config_plugin_options = _config_plugin_options(config_path)
+    builds: list = []
+    seen: set[str] = set()
+    for raw_name in pack_names:
+        canonical = _canonical_pack_key(raw_name)
+        if canonical in seen:
+            continue
+        seen.add(canonical)
+        try:
+            pack_dir = find_pack_dir_enhanced(
+                canonical, offline=offline, github_token=github_token
+            )
+        except Exception:
+            pack_dir = None
+        if pack_dir is None:
+            findings.append(f"{raw_name}: source not available for migration")
+            continue
+        manifest = load_manifest(pack_dir)
+        if manifest is None:
+            findings.append(f"{raw_name}: missing pack-manifest.json")
+            continue
+        old_entry = (registry.get("packs") or {}).get(canonical)
+        ctx = CollisionContext(
+            scope_root, registry, canonical, force=force, upgrade=True,
+            global_dirs=global_dirs,
+        )
+        _seed_ctx_from_entry(ctx, old_entry)
+        carried_options = _old_plugin_options(old_entry)
+        carried_options.update(config_plugin_options)
+        ctx.runtime_plugin_options.update(carried_options)
+        plan = _plan_pack_ops(
+            pack_dir=pack_dir,
+            target=target,
+            plat_dirs=plat_dirs,
+            manifest=manifest,
+            pack_name=canonical,
+            plat_name="opencode",
+            platforms_data=platforms_data,
+            use_global=use_global,
+            skill_filter=None,
+            force=force,
+            ctx=ctx,
+            default_agent=None,
+            runtime=to_runtime,
+        )
+        findings.extend(
+            _preflight_pack_plan(
+                plan, ctx, target=target, scope_root=scope_root,
+                global_dirs=global_dirs, plat_dirs=plat_dirs,
+            )
+        )
+        builds.append((canonical, pack_dir, manifest, old_entry, ctx, plan))
+    if findings:
+        for finding in dict.fromkeys(findings):
+            log_error(finding)
+        return 1
+
+    v2_root = _v2_plugin_root(scope_root, use_global)
+    before = _rel_files_under(v2_root)
+    config_preexisted = config_path.is_file()
+    config_snapshot = None
+    if config_preexisted:
+        try:
+            config_snapshot = json.loads(config_path.read_text(encoding="utf-8"))
+        except (json.JSONDecodeError, OSError):
+            config_snapshot = None
+    written_files: "list[str]" = []
+    config_backup: "str | None" = None
+    journal: dict = {
+        "from_runtime": from_runtime,
+        "to_runtime": to_runtime,
+        "phase": "started",
+        "written_files": [],
+        "old_owned_files": [],
+        "config_backup": None,
+        "packs": [b[0] for b in builds],
+    }
+
+    # ---- Steps 2-3: write new files, then config (rollback on failure) ----
+    try:
+        for canonical, _pack_dir, _manifest, _old, ctx, plan in builds:
+            ok = _execute_pack_plan(
+                plan, ctx, target=target, scope_root=scope_root,
+                global_dirs=global_dirs, plat_dirs=plat_dirs,
+                skill_filter=None, force=force, kinds=FILE_OP_KINDS,
+            )
+            if not ok:
+                raise RuntimeError(f"{canonical}: failed to write v2 runtime files")
+        after = _rel_files_under(v2_root)
+        written_files = sorted(
+            _path_rel_to_target(v2_root / rel, scope_root)
+            for rel in (after - before)
+        )
+        # A later pack in the same migration sees files an earlier pack just
+        # wrote as byte-identical and would record them as preexisting_identical
+        # (the old v1 registry owns no petfish-plugins paths). They did not
+        # pre-exist this transaction, so strip them from every pack's provenance.
+        newly_written = {_norm_rel(rel) for rel in written_files}
+        for _canonical, _pack_dir, _manifest, _old, ctx, _plan in builds:
+            ctx.preexisting_identical = {
+                rel
+                for rel in ctx.preexisting_identical
+                if _norm_rel(rel) not in newly_written
+            }
+        journal.update(phase="files_written", written_files=written_files)
+        _write_runtime_journal(scope_root, journal)
+        if failpoint == "files_written":
+            raise RuntimeError("simulated crash after files_written")
+
+        # Durable pre-config backup: a hard kill mid-step-3 is recoverable.
+        pre_config_backup = _ensure_config_backup(config_path)
+        if pre_config_backup:
+            journal["config_backup"] = pre_config_backup
+            _write_runtime_journal(scope_root, journal)
+
+        for canonical, _pack_dir, _manifest, _old, ctx, plan in builds:
+            ok = _execute_pack_plan(
+                plan, ctx, target=target, scope_root=scope_root,
+                global_dirs=global_dirs, plat_dirs=plat_dirs,
+                skill_filter=None, force=force, kinds=CONFIG_OP_KINDS,
+            )
+            if not ok:
+                raise RuntimeError(f"{canonical}: failed to update config")
+        # Remove old-runtime plugin config entries whose target is an
+        # installer-owned old-runtime file; keep every other entry in both keys.
+        old_config_targets = _collect_old_plugin_config_targets(builds)
+        if old_config_targets:
+            _remove_plugin_targets_from_config(config_path, old_config_targets, None)
+        if failpoint == "config_write":
+            raise RuntimeError("simulated crash before config_updated")
+
+        config_backup = _newest_config_backup(config_path)
+        old_owned = _collect_old_runtime_files(builds, use_global)
+        new_entries = {
+            canonical: _build_migrated_entry(
+                old_entry=old_entry, manifest=manifest, ctx=ctx,
+                runtime=to_runtime,
+            )
+            for canonical, _pack_dir, manifest, old_entry, ctx, _plan in builds
+        }
+        journal.update(
+            phase="config_updated",
+            config_backup=config_backup,
+            old_owned_files=old_owned,
+            new_entries=new_entries,
+        )
+        _write_runtime_journal(scope_root, journal)
+    except BaseException as exc:
+        # Roll back only what this transaction wrote; leave old files/registry.
+        if config_snapshot is not None:
+            _atomic_write_json(config_path, config_snapshot)
+        elif not config_preexisted and config_path.is_file():
+            _remove_path(config_path, scope_root=scope_root, global_dirs=global_dirs)
+        _rollback_files_written(
+            {"written_files": written_files}, scope_root, global_dirs
+        )
+        _clear_runtime_journal(scope_root, global_dirs)
+        log_error(f"runtime migration rolled back: {exc}")
+        return 1
+
+    # ---- Steps 4-5: remove old files, commit registry, clear journal ----
+    try:
+        if failpoint == "step4":
+            raise RuntimeError("simulated crash in step 4")
+        _remove_old_runtime_files(old_owned, scope_root, global_dirs)
+        _warn_unowned_plugin_ts(scope_root, registry, use_global)
+        if failpoint == "step5":
+            raise RuntimeError("simulated crash in step 5")
+        for canonical, entry in new_entries.items():
+            registry.setdefault("packs", {})[canonical] = entry
+        registry["opencode_runtime"] = to_runtime
+        save_registry(reg_path, registry)
+        _clear_runtime_journal(scope_root, global_dirs)
+    except BaseException as exc:
+        # The journal stays on disk (phase config_updated); the next run finishes.
+        log_error(f"runtime migration interrupted; journal kept for recovery: {exc}")
+        return 1
+    return 0
+
+
+def _resume_config_updated_migration(
+    journal: dict, scope_root: Path, reg_path: Path, registry: dict,
+    global_dirs: "list[Path] | None",
+) -> int:
+    """Finish steps 4-5 for a ``config_updated`` journal (idempotent)."""
+    to_runtime = journal.get("to_runtime")
+    if to_runtime not in VALID_OPENCODE_RUNTIMES:
+        log_warn("runtime migration journal has an invalid target runtime; ignored")
+        return 1
+    _remove_old_runtime_files(
+        journal.get("old_owned_files") or [], scope_root, global_dirs
+    )
+    new_entries = journal.get("new_entries")
+    if isinstance(new_entries, dict):
+        for canonical, entry in new_entries.items():
+            if isinstance(entry, dict):
+                registry.setdefault("packs", {})[canonical] = entry
+    registry["opencode_runtime"] = to_runtime
+    save_registry(reg_path, registry)
+    _clear_runtime_journal(scope_root, global_dirs)
+    return 0
+
+
+def resume_runtime_migration(
+    scope_root: Path,
+    reg_path: Path,
+    registry: dict,
+    *,
+    use_global: bool,
+    platforms_data: "dict | None",
+) -> "tuple[bool, int]":
+    """Handle a journal left by an interrupted migration.
+
+    Returns ``(handled, exit_code)``. ``handled`` True means the caller must
+    reload the registry and continue; a non-zero ``exit_code`` aborts the run.
+    """
+    journal = read_runtime_migration_journal(scope_root)
+    if not journal:
+        return False, 0
+    phase = journal.get("phase")
+    global_dirs = _configured_global_dirs(platforms_data)
+    if phase == "files_written":
+        _rollback_files_written(journal, scope_root, global_dirs)
+        _restore_config_from_backup(
+            (Path(reg_path).parent / "opencode.json") if use_global
+            else (Path(reg_path).parent.parent / "opencode.json"),
+            journal.get("config_backup"),
+        )
+        _clear_runtime_journal(scope_root, global_dirs)
+        log_warn(
+            "rolled back an interrupted runtime migration (old OpenCode "
+            f"{journal.get('from_runtime')} layout kept)"
+        )
+        return True, 0
+    if phase == "config_updated":
+        code = _resume_config_updated_migration(
+            journal, scope_root, reg_path, dict(registry), global_dirs
+        )
+        log_warn(
+            "completed an interrupted runtime migration to OpenCode "
+            f"{journal.get('to_runtime')}"
+        )
+        return True, code
+    if phase in ("started", "unreadable"):
+        _clear_runtime_journal(scope_root, global_dirs)
+        log_warn("discarded an incomplete runtime migration journal")
+        return True, 0
+    return False, 0
 
 
 def _remove_inline_section(agents_file: Path, pack_name: str, legacy_names: list[str]):
@@ -6077,6 +7359,16 @@ def remove_unique_config_entries(
         kept = [e for e in plugins if _legacy_key(e) not in plugin_keys]
         if len(kept) != len(plugins):
             data["plugin"] = kept
+            changed = True
+
+    plugins_v2 = data.get("plugins")
+    if isinstance(plugins_v2, list) and plugin_keys:
+        kept_v2 = [
+            e for e in plugins_v2
+            if _plugin_claim_key(_plugin_target_of(e)) not in plugin_keys
+        ]
+        if len(kept_v2) != len(plugins_v2):
+            data["plugins"] = kept_v2
             changed = True
 
     if changed:
@@ -6442,6 +7734,25 @@ def _remove_owned_config(
                 data["plugin"] = kept
                 changed = True
                 removed += len(plugins) - len(kept)
+    # v2: `plugins` holds {"package", "options"} entries recorded in
+    # plugins_added; remove only this pack's packages not claimed elsewhere.
+    plugins_v2 = data.get("plugins")
+    if isinstance(plugins_v2, list) and added_plugin_keys:
+        if claims_unknown:
+            kept_unknown = True
+        else:
+            kept_v2 = [
+                entry_item
+                for entry_item in plugins_v2
+                if not (
+                    _plugin_claim_key(_plugin_target_of(entry_item)) in added_plugin_keys
+                    and _plugin_claim_key(_plugin_target_of(entry_item)) not in other_plugin_keys
+                )
+            ]
+            if len(kept_v2) != len(plugins_v2):
+                data["plugins"] = kept_v2
+                changed = True
+                removed += len(plugins_v2) - len(kept_v2)
     if kept_unknown:
         log_warn(
             f"{config_file.name}: remaining packs' claims are unknown; "
@@ -6563,13 +7874,17 @@ def _finalize_registry_removal(
             _remove_path(index, scope_root=Path(scope_root), global_dirs=[])
         dot = Path(scope_root) / ".opencode"
         if dot.is_dir():
+            for sub in (V2_PLUGIN_DIR,):
+                subdir = dot / sub
+                if subdir.is_dir():
+                    _prune_empty_dirs(subdir, Path(scope_root))
             _prune_empty_dirs(dot, Path(scope_root))
     else:
         # Unit 2a: the global skill index lives under the global config root.
         index = Path(scope_root) / "skill-index.json"
         if index.is_file():
             _remove_path(index, scope_root=Path(scope_root), global_dirs=[])
-        for sub in ("skills", "commands", "agents", "plugin"):
+        for sub in ("skills", "commands", "agents", "plugin", V2_PLUGIN_DIR):
             subdir = Path(scope_root) / sub
             if subdir.is_dir():
                 _prune_empty_dirs(subdir, Path(scope_root))
@@ -7802,6 +9117,12 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="NAME",
         help="Set OpenCode default_agent (a shipped agent or a built-in)",
     )
+    parser.add_argument(
+        "--opencode-runtime",
+        choices=["auto", "v1", "v2"],
+        default="auto",
+        help="OpenCode plugin runtime: auto (default) | v1 | v2",
+    )
     return parser
 
 
@@ -7870,12 +9191,15 @@ def _preflight_selected_packs(
     platforms_data: dict,
     skill_filter: list[str] | None,
     default_agent: str | None = None,
+    runtime: str | None = None,
 ) -> "dict[str, list[str]]":
     """F7: build + pre-flight every selected plan without writing anything."""
     results: dict[str, list[str]] = {}
     use_global = args.global_install
     scope_root = Path(find_registry_path(target, plat_dirs)).parent if use_global else Path(target)
     global_dirs = _configured_global_dirs(platforms_data)
+    if runtime not in VALID_OPENCODE_RUNTIMES:
+        runtime = recorded_opencode_runtime(registry)
     for raw_name in pack_names:
         canonical = (
             raw_name if raw_name.startswith("community/")
@@ -7938,12 +9262,90 @@ def _preflight_selected_packs(
             force=args.force,
             ctx=ctx,
             default_agent=default_agent,
+            runtime=runtime,
         )
         results[raw_name] = _preflight_pack_plan(
             plan, ctx, target=target, scope_root=scope_root,
             global_dirs=global_dirs, plat_dirs=plat_dirs,
         )
     return results
+
+
+def _resolve_runtime_invocation(
+    args,
+    target: Path,
+    reg_path: Path,
+    registry: dict,
+    pack_names: "list[str]",
+    *,
+    is_upgrade: bool,
+    plat_dirs: dict,
+    platforms_data: "dict | None",
+) -> "tuple[int, str | None]":
+    """Resume any journal, resolve the runtime, gate/perfom a requested switch.
+
+    Returns ``(exit_code, runtime)``; when ``runtime`` is None the run must stop
+    with ``exit_code``.
+    """
+    use_global = bool(getattr(args, "global_install", False))
+    scope_root = Path(reg_path).parent if use_global else Path(target)
+    handled, code = resume_runtime_migration(
+        scope_root, reg_path, registry,
+        use_global=use_global, platforms_data=platforms_data,
+    )
+    if handled:
+        if code != 0:
+            return code, None
+        fresh = load_registry(reg_path)
+        registry.clear()
+        registry.update(fresh)
+
+    flag = getattr(args, "opencode_runtime", "auto")
+    detected = detect_opencode_runtime()
+    existing = bool(registry.get("packs")) and Path(reg_path).is_file()
+    hint = _suggest_migration_command(detected, use_global) if detected else None
+    runtime = select_scope_runtime(
+        flag, registry, existing_scope=existing, detected=detected,
+        hint_command=hint,
+    )
+    requested = _explicit_opencode_runtime(flag)
+    if (
+        existing
+        and requested
+        and requested != recorded_opencode_runtime(registry)
+    ):
+        findings = _runtime_switch_findings(
+            registry, requested, pack_names,
+            is_upgrade=is_upgrade,
+            offline=bool(getattr(args, "offline", False)),
+            skill_filter=getattr(args, "skill_filter", None),
+            use_global=use_global,
+        )
+        if findings:
+            for finding in findings:
+                log_error(finding)
+            return 1, None
+        rc = migrate_scope_runtime(
+            to_runtime=requested,
+            pack_names=pack_names,
+            target=target,
+            plat_dirs=plat_dirs,
+            reg_path=reg_path,
+            registry=registry,
+            platforms_data=platforms_data,
+            use_global=use_global,
+            force=bool(getattr(args, "force", False)),
+            offline=bool(getattr(args, "offline", False)),
+            github_token=getattr(args, "github_token", None),
+            default_agent=getattr(args, "default_agent", None),
+        )
+        if rc != 0:
+            return rc, None
+        fresh = load_registry(reg_path)
+        registry.clear()
+        registry.update(fresh)
+        runtime = requested
+    return 0, runtime
 
 
 def _run_upgrade(args, target: Path, plat_name: str, plat_dirs: dict, reg_path: Path, registry: dict, platforms_data: dict) -> int:
@@ -8022,6 +9424,7 @@ def _run_upgrade(args, target: Path, plat_name: str, plat_dirs: dict, reg_path: 
                 upgrade=True,
                 explicit_upgrade=True,
                 default_agent=args.default_agent,
+                runtime=getattr(args, "_resolved_runtime", None),
             )
         except Exception as exc:
             # install_single_pack already persisted an incomplete entry (D51).
@@ -8172,6 +9575,18 @@ def _main_impl():
                 else list(registry.get("packs") or {})
             )
             _validate_default_agent(parser, args.default_agent, up_names, plat_name, args)
+        up_pack_names = (
+            resolve_pack_names(args.pack or args.pack_positional)
+            if (args.pack or args.pack_positional)
+            else list(registry.get("packs") or {})
+        )
+        rt_code, runtime = _resolve_runtime_invocation(
+            args, target, reg_path, registry, up_pack_names,
+            is_upgrade=True, plat_dirs=plat_dirs, platforms_data=platforms_data,
+        )
+        if runtime is None:
+            return rt_code
+        args._resolved_runtime = runtime
         return _run_upgrade(
             args, target, plat_name, plat_dirs, reg_path, registry, platforms_data
         )
@@ -8245,6 +9660,14 @@ def _main_impl():
     reg_path = find_registry_path(target, plat_dirs)
     registry = load_registry(reg_path)
 
+    # Runtime selection (and journal recovery) happens before any write.
+    rt_code, runtime = _resolve_runtime_invocation(
+        args, target, reg_path, registry, pack_names,
+        is_upgrade=False, plat_dirs=plat_dirs, platforms_data=platforms_data,
+    )
+    if runtime is None:
+        return rt_code
+
     # F7: build + pre-flight every selected plan BEFORE the legacy migration and
     # the split-init directory creation. If every selected pack is blocked, none
     # of those run. (When some proceed, the plans are rebuilt after migration
@@ -8253,6 +9676,7 @@ def _main_impl():
     preflight = _preflight_selected_packs(
         pack_names, args, target, plat_name, plat_dirs, registry,
         platforms_data, skill_filter, default_agent=args.default_agent,
+        runtime=runtime,
     )
     if preflight and all(findings for findings in preflight.values()):
         for findings in preflight.values():
@@ -8317,6 +9741,30 @@ def _main_impl():
             Path(global_skills_dir).mkdir(parents=True, exist_ok=True)
             global_reg_path = find_registry_path(target, global_plat_dirs)
             global_registry = load_registry(global_reg_path)
+            g_detected = detect_opencode_runtime()
+            global_runtime = select_scope_runtime(
+                getattr(args, "opencode_runtime", "auto"),
+                global_registry,
+                existing_scope=bool(global_registry.get("packs")) and global_reg_path.is_file(),
+                detected=g_detected,
+                hint_command=(
+                    _suggest_migration_command(g_detected, True) if g_detected else None
+                ),
+            )
+            g_explicit = _explicit_opencode_runtime(
+                getattr(args, "opencode_runtime", "auto")
+            )
+            if (
+                g_explicit
+                and global_registry.get("packs")
+                and g_explicit != recorded_opencode_runtime(global_registry)
+            ):
+                log_error(
+                    "the global scope is installed for OpenCode "
+                    f"{recorded_opencode_runtime(global_registry)}; run "
+                    f"'{_suggest_migration_command(g_explicit, True)}' to switch it"
+                )
+                init_packs = []
             for pack_name in init_packs:
                 try:
                     install_ok = install_single_pack(
@@ -8329,6 +9777,7 @@ def _main_impl():
                         github_token=args.github_token,
                         skill_filter=skill_filter,
                         default_agent=args.default_agent,
+                        runtime=global_runtime,
                     )
                     if install_ok:
                         success_count += 1
@@ -8364,6 +9813,7 @@ def _main_impl():
                         github_token=args.github_token,
                         skill_filter=skill_filter,
                         default_agent=args.default_agent,
+                        runtime=runtime,
                     )
                     if install_ok:
                         success_count += 1
@@ -8380,6 +9830,7 @@ def _main_impl():
                     github_token=args.github_token,
                     skill_filter=skill_filter,
                     default_agent=args.default_agent,
+                    runtime=runtime,
                 )
                 if install_ok:
                     success_count += 1
@@ -8406,6 +9857,7 @@ def _main_impl():
                         github_token=args.github_token,
                         skill_filter=skill_filter,
                         default_agent=args.default_agent,
+                        runtime=runtime,
                     )
                     if install_ok:
                         success_count += 1
@@ -8422,6 +9874,7 @@ def _main_impl():
                     github_token=args.github_token,
                     skill_filter=skill_filter,
                     default_agent=args.default_agent,
+                    runtime=runtime,
                 )
                 if install_ok:
                     success_count += 1

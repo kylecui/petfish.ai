@@ -396,6 +396,13 @@ class SkillRegistryServer:
         """Dispatch a JSON-RPC message. Returns a response or None for notifications."""
         method = msg.get("method", "")
         msg_id = msg.get("id")
+
+        # JSON-RPC notifications (a message without an id, or any notifications/*
+        # method) must never produce a response. Writing one corrupts the MCP
+        # transport stream that OpenCode v2 reads on stdout.
+        if "id" not in msg or msg_id is None or method.startswith("notifications/"):
+            return None
+
         params = msg.get("params", {})
 
         if method == "initialize":
@@ -407,9 +414,6 @@ class SkillRegistryServer:
                     "serverInfo": {"name": "skill-registry", "version": "0.1.0"},
                 },
             )
-
-        if method == "notifications/initialized":
-            return None  # no response for notifications
 
         if method == "tools/list":
             return _jsonrpc_response(msg_id, {"tools": TOOLS})

@@ -125,13 +125,12 @@ def _read_message(stream) -> Optional[Dict[str, Any]]:
 
 
 def _write_message(stream, payload: Dict[str, Any]) -> None:
-    data = json.dumps(payload, ensure_ascii=False)
+    body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
     if _transport_mode == "jsonl":
-        stream.write(data + "\n")
+        stream.write(body + b"\n")
     else:
-        body = data.encode("utf-8")
-        stream.write(f"Content-Length: {len(body)}\r\n\r\n")
-        stream.write(data)
+        stream.write(b"Content-Length: " + str(len(body)).encode("ascii") + b"\r\n\r\n")
+        stream.write(body)
     stream.flush()
 
 
@@ -568,9 +567,16 @@ def _selftest() -> int:
 # MCP dispatch
 # ---------------------------------------------------------------------------
 
-def handle(request: Dict[str, Any]) -> Dict[str, Any]:
+def handle(request: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     method = request.get("method", "")
     req_id = request.get("id")
+
+    # JSON-RPC notifications (a message without an id, or any notifications/*
+    # method) must never produce a response. Writing one corrupts the MCP
+    # transport stream that OpenCode v2 reads on stdout.
+    if "id" not in request or req_id is None or method.startswith("notifications/"):
+        return None
+
     params = request.get("params") or {}
 
     if method == "initialize":
@@ -582,8 +588,6 @@ def handle(request: Dict[str, Any]) -> Dict[str, Any]:
                 "serverInfo": {"name": "skill-vault", "version": "1.0.0"},
             },
         }
-    if method == "notifications/initialized":
-        return {"jsonrpc": "2.0", "id": req_id, "result": {}}
     if method == "tools/list":
         return {
             "jsonrpc": "2.0", "id": req_id,
@@ -648,11 +652,17 @@ def main() -> int:
     args = ap.parse_args()
     if args.selftest:
         return _selftest()
+    # Binary stdio keeps Content-Length framing byte-exact on Windows (text
+    # mode would translate "\n" to "\r\n" and corrupt the header).
+    stdin = sys.stdin.buffer
+    stdout = sys.stdout.buffer
     while True:
-        msg = _read_message(sys.stdin)
+        msg = _read_message(stdin)
         if msg is None:
             return 0
-        _write_message(sys.stdout, handle(msg))
+        response = handle(msg)
+        if response is not None:
+            _write_message(stdout, response)
 
 
 if __name__ == "__main__":

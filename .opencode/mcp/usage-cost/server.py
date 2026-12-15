@@ -348,6 +348,13 @@ class UsageCostServer:
     def handle_message(self, msg: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         method = msg.get("method", "")
         msg_id = msg.get("id")
+
+        # JSON-RPC notifications (a message without an id, or any notifications/*
+        # method) must never produce a response. Writing one corrupts the MCP
+        # transport stream that OpenCode v2 reads on stdout.
+        if "id" not in msg or msg_id is None or method.startswith("notifications/"):
+            return None
+
         params = msg.get("params", {})
 
         if method == "initialize":
@@ -359,9 +366,6 @@ class UsageCostServer:
                     "serverInfo": {"name": "usage-cost", "version": "0.1.0"},
                 },
             )
-
-        if method == "notifications/initialized":
-            return None
 
         if method == "tools/list":
             return _jsonrpc_response(msg_id, {"tools": TOOLS})

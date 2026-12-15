@@ -69,14 +69,11 @@ NATIVE_AGENT_FILES = (
     "hephaestus.md",
 )
 
+V2_SWITCH_UNSUPPORTED = "v2 adapter switching is not supported by env_switch yet"
 ADAPTERS = {
     "v1": {
         "governance": ".opencode/plugin/governance.ts",
         "epistemic": ".opencode/plugin/epistemic.ts",
-    },
-    "v2": {
-        "governance": ".opencode/plugin/v2/governance.ts",
-        "epistemic": ".opencode/plugin/v2/epistemic.ts",
     },
 }
 ALL_ADAPTER_PATHS = {
@@ -743,17 +740,8 @@ def raw_plugin_registrations(project_text: str, global_text: str) -> dict:
 
 def infer_adapter_runtime(config: dict) -> str:
     paths = plugin_paths(config)
-    has_v1 = any(path in paths for path in ADAPTERS["v1"].values())
-    has_v2 = any(path in paths for path in ADAPTERS["v2"].values())
-    if has_v1 and not has_v2:
-        return "v1"
-    if has_v2 and not has_v1:
-        return "v2"
-    if has_v1 and has_v2:
-        detected = detect_opencode_runtime()["runtime"]
-        if detected in ADAPTERS:
-            return detected
-        raise ValueError("both adapter variants registered; specify --runtime v1 or v2")
+    if any("/petfish-plugins/" in path or "/plugin/v2/" in path for path in paths):
+        raise ValueError(V2_SWITCH_UNSUPPORTED)
     return "v1"
 
 
@@ -763,6 +751,8 @@ def sync_adapter_plugins(
     epistemic_enabled: bool | None,
     epistemic_enforce: bool | None,
 ) -> None:
+    if runtime not in ADAPTERS:
+        raise ValueError(V2_SWITCH_UNSUPPORTED)
     plugins = config.get("plugin", [])
     if not isinstance(plugins, list):
         raise ValueError("opencode.json plugin field must be an array")
@@ -1142,6 +1132,13 @@ def command_switch(args: argparse.Namespace, root: Path) -> tuple[dict, int]:
     updated_global_config: dict | None = None
 
     try:
+        if selected["runtime"] == "v2":
+            raise ValueError(V2_SWITCH_UNSUPPORTED)
+        if (
+            selected["runtime"] == "auto"
+            and detect_opencode_runtime()["runtime"] == "v2"
+        ):
+            raise ValueError(V2_SWITCH_UNSUPPORTED)
         config = read_json(project_config_path) if project_config_path.exists() else {}
         updated_config = copy.deepcopy(config)
         manifest = load_manifest(manifest_path)
@@ -1361,6 +1358,8 @@ def command_switch(args: argparse.Namespace, root: Path) -> tuple[dict, int]:
         if plugin_update:
             if selected["runtime"] == "auto":
                 runtime = detect_opencode_runtime()["runtime"]
+                if runtime == "v2":
+                    raise ValueError(V2_SWITCH_UNSUPPORTED)
                 if runtime not in ADAPTERS:
                     raise ValueError("cannot auto-select adapter: OpenCode runtime unknown")
             elif selected["runtime"] in ADAPTERS:
@@ -1698,8 +1697,8 @@ def check_plugin_parity(root: Path) -> tuple[bool, str]:
     """Compare SHA-256 of the governance/epistemic runtime files across 3 trees.
 
     Compares the two entrypoints plus every non-test file in each tree's lib/
-    directory. Test files (*.test.ts/*.test.mjs) and the v2/ scaffold are
-    intentionally excluded. A missing file or differing hash is a failure.
+    directory. Test files (*.test.ts/*.test.mjs) are intentionally excluded.
+    A missing file or differing hash is a failure.
     """
     trees = _plugin_trees(root)
 
@@ -1725,9 +1724,6 @@ def check_plugin_parity(root: Path) -> tuple[bool, str]:
     differing: list[str] = []
     compared = 0
     for rel in file_set:
-        if rel.split("/")[0] == "v2":
-            # Belt-and-suspenders: v2/ scaffold is never part of the comparison.
-            continue
         compared += 1
         hashes: dict[str, str] = {}
         absent: list[str] = []
@@ -2436,11 +2432,21 @@ def command_verify(args: argparse.Namespace, root: Path, home: Path) -> dict:
         config_error = str(exc)
     paths = plugin_paths(config)
     if runtime not in ADAPTERS:
-        add("adapter-runtime-match", False, "OpenCode runtime is unknown")
+        detail = (
+            V2_SWITCH_UNSUPPORTED
+            if runtime == "v2"
+            else "OpenCode runtime is unknown"
+        )
+        add("adapter-runtime-match", False, detail)
     else:
         expected = set(ADAPTERS[runtime].values())
-        other_runtime = "v2" if runtime == "v1" else "v1"
-        wrong = set(ADAPTERS[other_runtime].values()) & paths
+        other_paths = {
+            path
+            for variant, variants in ADAPTERS.items()
+            if variant != runtime
+            for path in variants.values()
+        }
+        wrong = other_paths & paths
         missing = expected - paths
         add(
             "adapter-runtime-match",

@@ -240,6 +240,157 @@ class TestSilentOffWarn:
         assert code == 0
 
 
+V2_PACK_PLUGIN_DIR = Path("packs") / "core" / "fish-trail" / ".opencode" / "plugin" / "v2"
+
+
+def _v2_entry(base: str, options: "dict | None" = None) -> dict:
+    name = base[:-3] if base.endswith(".ts") else base
+    return {
+        "package": f"./.opencode/petfish-plugins/v2/{name}",
+        "options": dict(options or {}),
+    }
+
+
+def _project_v2(
+    root: Path,
+    *,
+    plugin_entries: "list | None" = None,
+    topic_plugins: bool = True,
+    installed: "str | None" = None,
+    shipped: "str | None" = None,
+    fish_trail: bool = True,
+    state: "str | None" = None,
+) -> Path:
+    """A healthy v2 install: .opencode/petfish-plugins/v2/<name>/index.ts + plugins[]."""
+    plugins = root / ".opencode" / "petfish-plugins" / "v2"
+    _write(plugins / "system-prompt-rules" / "index.ts", "// rules\n")
+    _write(
+        plugins / "companion-gateway" / "index.ts",
+        'const a = "skill-index.json"; const b = "domains"; const c = "Skill Vault";'
+        ' const d = "marketplace_search";\n',
+    )
+    if topic_plugins:
+        for name in TOPIC_PLUGINS:
+            base = name[:-3]
+            version = f'export const PLUGIN_VERSION = "{installed}"\n' if installed else ""
+            _write(plugins / base / "index.ts", f"// {name}\n{version}")
+    if shipped:
+        for name in TOPIC_PLUGINS:
+            _write(
+                root / V2_PACK_PLUGIN_DIR / name[:-3] / "index.ts",
+                f'export const PLUGIN_VERSION = "{shipped}"\n',
+            )
+    if plugin_entries is None:
+        plugin_entries = [
+            _v2_entry("system-prompt-rules", {"mode": "all"}),
+            _v2_entry("companion-gateway", {"enabled": True}),
+        ]
+        if topic_plugins:
+            plugin_entries += [
+                _v2_entry(INJECT, {"enabled": True}),
+                _v2_entry(FILTER, {"enabled": False}),
+            ]
+    _write(
+        root / "opencode.json",
+        json.dumps({"plugins": plugin_entries, "mcp": {"skill-vault": {"command": "uv"}}}),
+    )
+    _write(root / ".opencode" / "mcp" / "skill-vault" / "server.py", 'print("all pass")\n')
+    _write(root / ".opencode" / "agents-rules" / "petfish-companion.md", "# Gateway Trace\n")
+    _write(root / ".opencode" / "agents-rules" / "petfish-toolchain.md", "# toolchain\n")
+    _write(
+        root / ".opencode" / "skill-index.json",
+        json.dumps(
+            {
+                "skills": [{"name": "s", "pack": "p"}],
+                "domains": {"d": ["x"]},
+                "available_packs": {"market": ["m"]},
+            }
+        ),
+    )
+    packs = {"petfish-companion-skill": {"version": "1.14.0"}}
+    if fish_trail:
+        packs["fish-trail"] = {"version": "1.6.0"}
+    _write(
+        root / ".opencode" / "installed-packs.json",
+        json.dumps({"opencode_runtime": "v2", "packs": packs}),
+    )
+    _write(root / ".opencode" / "commands" / "petfish.md", "/petfish load\n")
+    if state is not None:
+        _write(root / STATE_FILE, state)
+    return root
+
+
+class TestV2Runtime:
+    def test_healthy_v2_project_passes(self, tmp_path, capsys, monkeypatch):
+        code, out = _run(monkeypatch, capsys, _project_v2(tmp_path))
+
+        assert code == 0
+        assert _row(out).startswith("  [\u2713PASS]")
+        assert " / 0 WARN / 0 FAIL /" in out
+        assert _table(out)[INJECT][2] == "true"
+        assert _table(out)[FILTER][2] == "false"
+
+    def test_v2_unregistered_plugin_warns_with_plugins_hint(self, tmp_path, capsys, monkeypatch):
+        entries = [
+            _v2_entry("system-prompt-rules", {"mode": "all"}),
+            _v2_entry("companion-gateway", {"enabled": True}),
+            _v2_entry(FILTER, {"enabled": False}),
+        ]
+        code, out = _run(monkeypatch, capsys, _project_v2(tmp_path, plugin_entries=entries))
+
+        row = _row(out)
+        assert row.startswith("  [\u26a0WARN]")
+        assert "plugins" in row
+        assert f'./.opencode/petfish-plugins/v2/{INJECT[:-3]}' in row
+        assert code == 0
+
+    def test_v2_enabled_false_warns(self, tmp_path, capsys, monkeypatch):
+        entries = [
+            _v2_entry("system-prompt-rules", {"mode": "all"}),
+            _v2_entry("companion-gateway", {"enabled": True}),
+            _v2_entry(INJECT, {"enabled": False}),
+            _v2_entry(FILTER, {"enabled": False}),
+        ]
+        code, out = _run(monkeypatch, capsys, _project_v2(tmp_path, plugin_entries=entries))
+
+        row = _row(out)
+        assert row.startswith("  [\u26a0WARN]")
+        assert INJECT[:-3] in row and "options.enabled" in row
+        assert code == 0
+
+    def test_v2_table_reports_shipped_and_installed_versions(self, tmp_path, capsys, monkeypatch):
+        state = json.dumps({"layerBHash": "abc", "lastInjectedAt": "2026-11-20T10:30:00"})
+        code, out = _run(
+            monkeypatch,
+            capsys,
+            _project_v2(tmp_path, installed="1.0.9", shipped="1.1.0", state=state),
+        )
+
+        table = _table(out)
+        assert table[INJECT] == ["1.1.0", "1.0.9", "true", "2026-11-20T10:30:00"]
+        assert table[FILTER] == ["1.1.0", "1.0.9", "false", "-"]
+        assert code == 0
+
+    def test_v2_missing_required_plugin_fails(self, tmp_path, capsys, monkeypatch):
+        root = _project_v2(tmp_path)
+        shutil.rmtree(root / ".opencode" / "petfish-plugins" / "v2" / "companion-gateway")
+
+        code, out = _run(monkeypatch, capsys, root)
+
+        assert code == 1
+        assert "缺 companion-gateway.ts" in out
+
+    def test_v2_missing_plugin_dir_fails(self, tmp_path, capsys, monkeypatch):
+        root = _project_v2(tmp_path)
+        shutil.rmtree(root / ".opencode" / "petfish-plugins")
+
+        code, out = _run(monkeypatch, capsys, root)
+
+        assert code == 1
+        assert ".opencode/petfish-plugins/v2/ 目录不存在" in out
+        assert _row(out).startswith("  [\u26a0WARN]")
+
+
 class TestStatusTable:
     def test_table_reports_shipped_installed_enabled_and_last_injection(self, tmp_path, capsys, monkeypatch):
         state = json.dumps({"layerBHash": "abc", "lastInjectedAt": "2026-11-20T10:30:00"})
